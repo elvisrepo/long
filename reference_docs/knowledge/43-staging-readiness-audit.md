@@ -414,6 +414,14 @@ exact CVE, package, and version; CRITICAL findings and all other unreviewed
 HIGH findings continue to block deployment. Remove this exception once the
 staging image no longer contains the affected package version.
 
+On 2026-12-24, the operator approved the same staging-only treatment for ECR
+HIGH findings `CVE-2026-76642`, `CVE-2026-78408`, `CVE-2026-78409` and
+`CVE-2026-78410` on `util-linux` version `2.41.5-0+deb13u1`. They had blocked
+backend deploys since 2026-12-06; Debian Trixie and trixie-security offered no
+fixed version and the image build already runs `apt-get upgrade`. The findings
+are local privilege issues in `mount`/`nsenter` helpers that the application
+does not invoke. Remove the exception once a fixed util-linux reaches the image.
+
 ## 6. Current gate
 
 Steps 1–11 are complete. Step 12 is active and follows
