@@ -299,3 +299,53 @@ def test_scan_gate_rejects_util_linux_findings_for_a_different_version(
 ) -> None:
     with pytest.raises(StagingImageError, match=f"unapproved HIGH finding: {name}"):
         review_scan_findings(util_linux_report(name, "2.41.5-0+deb13u2"))
+
+
+def perl_report(name: str, severity: str, version: str) -> dict:
+    return {
+        "imageScanStatus": {"status": "COMPLETE"},
+        "imageScanFindings": {
+            "findings": [
+                {
+                    "name": name,
+                    "severity": severity,
+                    "attributes": [
+                        {"key": "package_name", "value": "perl"},
+                        {"key": "package_version", "value": version},
+                    ],
+                }
+            ]
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    "name,severity",
+    [
+        ("CVE-2026-151128", "CRITICAL"),
+        ("CVE-2026-151129", "CRITICAL"),
+        ("CVE-2026-148636", "HIGH"),
+    ],
+)
+def test_scan_gate_accepts_operator_approved_perl_findings_for_exact_version(
+    name: str, severity: str
+) -> None:
+    review_scan_findings(perl_report(name, severity, "5.40.1-6+deb13u1"))
+
+
+def test_scan_gate_rejects_approved_critical_finding_for_a_different_version() -> None:
+    with pytest.raises(
+        StagingImageError, match="unapproved CRITICAL finding: CVE-2026-151128"
+    ):
+        review_scan_findings(
+            perl_report("CVE-2026-151128", "CRITICAL", "5.40.1-6+deb13u2")
+        )
+
+
+def test_scan_gate_high_approval_cannot_accept_a_critical_finding() -> None:
+    report = util_linux_report("CVE-2026-76642", "2.41.5-0+deb13u1")
+    report["imageScanFindings"]["findings"][0]["severity"] = "CRITICAL"
+    with pytest.raises(
+        StagingImageError, match="unapproved CRITICAL finding: CVE-2026-76642"
+    ):
+        review_scan_findings(report)

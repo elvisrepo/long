@@ -422,6 +422,15 @@ fixed version and the image build already runs `apt-get upgrade`. The findings
 are local privilege issues in `mount`/`nsenter` helpers that the application
 does not invoke. Remove the exception once a fixed util-linux reaches the image.
 
+Also on 2026-12-24, newly published perl findings blocked the retry: CRITICAL
+`CVE-2026-151128` and `CVE-2026-151129` (`Module::Load`) and HIGH
+`CVE-2026-148636` (`CPAN::Meta::YAML`) on `perl` `5.40.1-6+deb13u1`. Debian
+Trixie had no fix, and neither module is installed: the image contains only
+`perl-base`, while the scanner matches the source package. The operator approved
+staging-only exact-version exceptions. CRITICAL approvals live in a separate
+list; HIGH approvals never accept a CRITICAL finding, and every other CRITICAL
+finding still blocks deployment.
+
 ## 6. Current gate
 
 Steps 1–11 are complete. Step 12 is active and follows
