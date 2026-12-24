@@ -1,5 +1,25 @@
 #### Security (OWASP Top 10 addressed)
 
+- Review hardening (2026-12-24): DRF `DEFAULT_PERMISSION_CLASSES` is now
+  `IsAuthenticated`, so a view that forgets `permission_classes` fails closed.
+  `tests/test_api_permission_defaults.py` pins the explicit public allowlist and
+  fails if any other API route allows anonymous access. AI generation allows one
+  pending job per account (atomic Redis `add`), so one account cannot fill the
+  single-concurrency staging worker queue for an hour; no quota or cooldown was
+  added. The static CloudFront response-headers policy (strict CSP without
+  `unsafe-inline`/`unsafe-eval`, `frame-ancestors 'none'`, HSTS 300s, DENY,
+  nosniff, same-origin referrer) is specified in
+  `frontend/deployment/cloudfront-delivery-contract.json` with
+  `applied_to_staging: false` until it is attached in AWS. Before this, SPA
+  responses had none of these headers; only `/api/*` did. IP-keyed DRF throttles
+  previously used the whole `X-Forwarded-For` value (`NUM_PROXIES` unset), so a
+  caller could bypass registration/reset IP limits by sending a random
+  `X-Forwarded-For`. A read-only SSM check confirmed host Nginx uses
+  `$proxy_add_x_forwarded_for` behind CloudFront, so the viewer is second from the
+  right; `prod.py` now sets `NUM_PROXIES = 2`. Revisit if the proxy chain changes
+  (e.g., a direct ALB path for mobile). Nginx `server_tokens off` is still commented
+  out, so the origin discloses its version (low risk, host change pending).
+
 - Calendar workspace (2026-10-26): filtering and inspection use existing
   authenticated, owner-scoped bounded month/day/session reads. Browsing introduces
   no workout writes or external requests. Device display preferences are keyed by

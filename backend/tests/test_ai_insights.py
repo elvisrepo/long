@@ -172,15 +172,17 @@ def clear_rate_limits():
     cache.clear()
 
 
-def pro_client() -> tuple[APIClient, User]:
-    user = User.objects.create_user(email="weekly-pro@example.com", password="test")
-    plan = SubscriptionPlan.objects.create(
+def pro_client(email: str = "weekly-pro@example.com") -> tuple[APIClient, User]:
+    user = User.objects.create_user(email=email, password="test")
+    plan, _ = SubscriptionPlan.objects.get_or_create(
         code="weekly-pro",
-        name="Pro",
-        analytics_enabled=True,
-        active_custom_metric_limit=10,
-        wearable_connection_limit=2,
-        sync_interval_minutes=15,
+        defaults={
+            "name": "Pro",
+            "analytics_enabled": True,
+            "active_custom_metric_limit": 10,
+            "wearable_connection_limit": 2,
+            "sync_interval_minutes": 15,
+        },
     )
     Subscription.objects.create(user=user, plan=plan, status="active")
     client = APIClient()
@@ -386,24 +388,32 @@ def test_model_must_reference_existing_nonempty_evidence(keys: object) -> None:
         )
 
 
-@override_settings(NVIDIA_API_KEY="test-only-not-a-real-key")
-def test_existing_quota_and_cooldown_do_not_block_repeated_model_requests() -> None:
+def pro_client_with_hrv(email: str = "weekly-pro@example.com") -> tuple[APIClient, User]:
     from django.utils import timezone
     from datetime import timedelta
 
-    client, user = pro_client()
+    client, user = pro_client(email)
     MetricEntry.objects.create(
         user=user,
         metric_definition=MetricDefinition.objects.get(user=None, slug="hrv"),
         value=44,
         recorded_at=timezone.now() - timedelta(days=1),
     )
+    return client, user
+
+
+@override_settings(NVIDIA_API_KEY="test-only-not-a-real-key")
+def test_legacy_quota_and_cooldown_keys_do_not_block_sequential_reviews() -> None:
+    from django.utils import timezone
+
+    client, user = pro_client_with_hrv()
     cache = caches["ai_insights"]
     quota_key = f"ai-weekly-quota:{user.pk}:{timezone.now().date()}"
     cache.set(quota_key, 999)
     cache.set(f"ai-weekly-lock:{user.pk}", True, timeout=90)
+    # Eager tasks finish each review before the next request is sent.
     with patch(
-        "apps.metrics.ai_insights_views.generate_weekly_review_task.delay"
+        "apps.metrics.ai_insights.urlopen", side_effect=TimeoutError("unavailable")
     ) as provider:
         for model in [
             "deepseek-ai/deepseek-v4.1-flash",
@@ -416,6 +426,54 @@ def test_existing_quota_and_cooldown_do_not_block_repeated_model_requests() -> N
             assert result.status_code == 202, result.data
         assert provider.call_count == 3
     assert cache.get(quota_key) == 999
+
+
+@override_settings(NVIDIA_API_KEY="test-only-not-a-real-key")
+def test_second_review_is_rejected_while_one_is_pending() -> None:
+    client, _ = pro_client_with_hrv()
+    with patch(
+        "apps.metrics.ai_insights_views.generate_weekly_review_task.delay"
+    ) as enqueue:
+        first = client.post(URL, {"timezone": "UTC", "consent": True}, format="json")
+        second = client.post(URL, {"timezone": "UTC", "consent": True}, format="json")
+
+    assert first.status_code == 202
+    assert second.status_code == 409
+    assert second.data["detail"] == (
+        "A review is already being generated. Wait for it to finish, then try again."
+    )
+    assert enqueue.call_count == 1
+
+
+@override_settings(NVIDIA_API_KEY="test-only-not-a-real-key")
+def test_pending_review_does_not_block_other_accounts() -> None:
+    client, _ = pro_client_with_hrv()
+    other_client, _ = pro_client_with_hrv("other-weekly-pro@example.com")
+    with patch("apps.metrics.ai_insights_views.generate_weekly_review_task.delay"):
+        first = client.post(URL, {"timezone": "UTC", "consent": True}, format="json")
+        other = other_client.post(
+            URL, {"timezone": "UTC", "consent": True}, format="json"
+        )
+
+    assert first.status_code == 202
+    assert other.status_code == 202
+
+
+@override_settings(NVIDIA_API_KEY="test-only-not-a-real-key")
+def test_failed_enqueue_does_not_leave_the_account_blocked() -> None:
+    from redis.exceptions import RedisError
+
+    client, _ = pro_client_with_hrv()
+    with patch(
+        "apps.metrics.ai_insights_views.generate_weekly_review_task.delay",
+        side_effect=RedisError("broker down"),
+    ):
+        failed = client.post(URL, {"timezone": "UTC", "consent": True}, format="json")
+    with patch("apps.metrics.ai_insights_views.generate_weekly_review_task.delay"):
+        retried = client.post(URL, {"timezone": "UTC", "consent": True}, format="json")
+
+    assert failed.status_code == 503
+    assert retried.status_code == 202
 
 
 def test_snapshot_uses_real_owned_completed_local_days() -> None:

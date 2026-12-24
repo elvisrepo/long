@@ -1,5 +1,22 @@
 ## 6. Testing
 
+- Client IP behind CloudFront (2026-12-24): `tests/test_client_ip_throttling.py`
+  models the viewer/CloudFront/Nginx `X-Forwarded-For` chain. Spoofed leading
+  entries and changing edge IPs share one viewer's per-IP limit; different viewers
+  keep separate limits. With `NUM_PROXIES` unset the same requests returned
+  `[202, 202, 202, 202]` (bypass reproduced); `test_prod_settings.py` pins
+  `NUM_PROXIES == 2` alongside the deny-by-default permission class.
+- Review hardening (2026-12-24): `tests/test_api_permission_defaults.py` proves an
+  unannotated `APIView` returns 401 and that only allowlisted API routes are public.
+  AI tests cover one pending job per account (409), other accounts unaffected,
+  sequential reviews after completion, and slot release after a failed enqueue.
+  The strict static CSP was checked by serving the production build with the policy
+  enforced plus `report-uri` and running the 96 API-mocked Playwright layout and
+  workout checks: all passed, and every report came from test-injected styles
+  (`addStyleTag`, an `innerHTML` contrast fixture), none from the app. Backend tests
+  need `DATABASE_URL` pointing at a reachable PostgreSQL: on the host the developer
+  `.env` points at Docker host `db`, so run inside Compose or override the variable.
+
 - Vite development module race (2026-10-23): a running dev server cached an empty
   transform of workout-calendar.tsx during a truncate/write save, while the source
   and a fresh query URL correctly exported WorkoutCalendar. The ignored

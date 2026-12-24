@@ -1,5 +1,17 @@
 ### 1.7 API Design
 
+- Secure-by-default API and AI in-flight limit (2026-12-24): DRF now defaults to
+  `IsAuthenticated`; public endpoints opt in explicitly with `AllowAny`. The public
+  set is exactly the auth register/login/refresh/logout/csrf/password-reset routes,
+  `GET /api/v1/subscriptions/plans/` and the Stripe webhook (plus the E2E-only
+  reset route). `GET /api/auth/me/` keeps its anonymous 401 response through the
+  default. POST `/api/v1/metrics/analytics/ai-weekly/` now returns `409` with
+  "A review is already being generated. Wait for it to finish, then try again."
+  while the same account has a pending job. The slot is claimed atomically, freed
+  when the worker finishes (ready or failed) or enqueueing fails, and expires with
+  the one-hour job window. There are still no daily caps or cooldowns; sequential
+  reviews work as before and other accounts are unaffected.
+
 - Staging release correction (2026-10-18): POST captures the exact consented
   snapshot in the encrypted pending-job cache; the worker reuses it rather than
   rebuilding at execution time. Queue messages still contain identifiers only.

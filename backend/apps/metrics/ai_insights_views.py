@@ -28,7 +28,13 @@ from apps.metrics.ai_insights import (
     TIMEFRAME_DAYS,
 )
 from apps.metrics.models import WeeklyAiReview
-from apps.metrics.tasks import generate_weekly_review_task, review_job_key
+from apps.metrics.tasks import (
+    REVIEW_JOB_TIMEOUT_SECONDS,
+    active_review_key,
+    generate_weekly_review_task,
+    release_active_review,
+    review_job_key,
+)
 from apps.subscriptions.services import get_current_subscription_plan
 from apps.users.models import User, encrypt_value, decrypt_value
 
@@ -36,6 +42,13 @@ from apps.users.models import User, encrypt_value, decrypt_value
 class WeeklyReviewUnavailable(APIException):
     status_code = 503
     default_detail = "AI generation is not configured yet. Your real data summary is available below."
+
+
+class WeeklyReviewAlreadyRunning(APIException):
+    status_code = 409
+    default_detail = (
+        "A review is already being generated. Wait for it to finish, then try again."
+    )
 
 
 class WeeklyReviewInput(serializers.Serializer):
@@ -171,21 +184,31 @@ class WeeklyAiInsightsView(APIView):
                 {"detail": "No tracker data in the selected completed period yet."}
             )
         cache = caches["ai_insights"]
+        user_id = str(request.user.pk)
         job_id = str(uuid.uuid4())
-        key = review_job_key(str(request.user.pk), job_id)
+        key = review_job_key(user_id, job_id)
         try:
+            # Atomic add: concurrent requests cannot both claim the account's slot.
+            if not cache.add(
+                active_review_key(user_id), job_id, timeout=REVIEW_JOB_TIMEOUT_SECONDS
+            ):
+                raise WeeklyReviewAlreadyRunning()
             cache.set(
                 key,
                 encrypt_value(json.dumps({"status": "pending", "snapshot": snapshot})),
-                timeout=3600,
+                timeout=REVIEW_JOB_TIMEOUT_SECONDS,
             )
             generate_weekly_review_task.delay(
-                str(request.user.pk),
+                user_id,
                 zone.key,
                 job_id,
                 serializer.validated_data.get("model", settings.NVIDIA_INSIGHTS_MODEL),
             )
         except RedisError, OperationalError:
+            try:
+                release_active_review(user_id, job_id)
+            except RedisError:
+                pass  # The slot expires with the job timeout if Redis is down.
             raise WeeklyReviewUnavailable() from None
         response = self._response({"job_id": job_id, "status": "pending"})
         response.status_code = 202

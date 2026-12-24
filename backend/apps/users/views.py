@@ -4,8 +4,9 @@ from django.contrib.auth.base_user import AbstractBaseUser
 from django.views.decorators.csrf import ensure_csrf_cookie
 from rest_framework import status
 from rest_framework.authentication import CSRFCheck
-from rest_framework.decorators import api_view, throttle_classes
+from rest_framework.decorators import api_view, permission_classes, throttle_classes
 from rest_framework.exceptions import PermissionDenied
+from rest_framework.permissions import AllowAny
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework_simplejwt.exceptions import TokenError
@@ -89,6 +90,7 @@ def authenticate_login_request(
       
 
 @api_view(["POST"])
+@permission_classes([AllowAny])
 @throttle_classes([RegistrationThrottle, RegistrationIPThrottle])
 def register_view(request: Request) -> Response:
       serializer = RegisterSerializer(data=request.data)
@@ -107,6 +109,7 @@ def register_view(request: Request) -> Response:
 
 
 @api_view(["POST"])
+@permission_classes([AllowAny])
 @throttle_classes([PasswordResetRequestThrottle, PasswordResetEmailThrottle])
 def password_reset_request_view(request: Request) -> Response:
     serializer = PasswordResetRequestSerializer(data=request.data)
@@ -131,6 +134,7 @@ def password_reset_request_view(request: Request) -> Response:
 
 
 @api_view(["POST"])
+@permission_classes([AllowAny])
 @throttle_classes([PasswordResetConfirmThrottle])
 def password_reset_confirm_view(request: Request) -> Response:
     serializer = PasswordResetConfirmSerializer(data=request.data)
@@ -149,6 +153,7 @@ def password_reset_confirm_view(request: Request) -> Response:
     return Response(status=status.HTTP_204_NO_CONTENT)
 
 @api_view(["POST"])
+@permission_classes([AllowAny])
 @throttle_classes([LoginThrottle])
 def mobile_login_view(request: Request) -> Response:
       user, error_response = authenticate_login_request(request)
@@ -168,6 +173,7 @@ def mobile_login_view(request: Request) -> Response:
       )
 
 @api_view(["POST"])
+@permission_classes([AllowAny])
 @throttle_classes([LoginThrottle])
 def web_login_view(request: Request) -> Response:
       user, error_response = authenticate_login_request(request)
@@ -191,12 +197,6 @@ def web_login_view(request: Request) -> Response:
 
 @api_view(["GET"])
 def me_view(request: Request) -> Response:
-      if not request.user.is_authenticated:
-          return Response(
-              {"detail": "Authentication credentials were not provided."},
-              status=status.HTTP_401_UNAUTHORIZED,
-          )
-
       return Response(
           {
               "email": request.user.email,
@@ -205,6 +205,7 @@ def me_view(request: Request) -> Response:
       )
 
 @api_view(["POST"])
+@permission_classes([AllowAny])
 def mobile_logout_view(request: Request) -> Response:
       refresh_token = request.data.get("refresh")
       if not refresh_token:
@@ -227,6 +228,7 @@ def mobile_logout_view(request: Request) -> Response:
 
 
 @api_view(["POST"])
+@permission_classes([AllowAny])
 def mobile_refresh_view(request: Request) -> Response:
       refresh_token = request.data.get("refresh")
       if not refresh_token:
@@ -249,11 +251,13 @@ def mobile_refresh_view(request: Request) -> Response:
 # this sets csrf cookie
 @ensure_csrf_cookie
 @api_view(["GET"])
+@permission_classes([AllowAny])
 def csrf_view(request: Request) -> Response:
       return Response(status=status.HTTP_200_OK)
 
 
 @api_view(["POST"])
+@permission_classes([AllowAny])
 def web_refresh_view(request: Request) -> Response:
       refresh_token = request.COOKIES.get(REFRESH_TOKEN_COOKIE_NAME)
       if not refresh_token:
@@ -284,6 +288,7 @@ def web_refresh_view(request: Request) -> Response:
 
 
 @api_view(["POST"])
+@permission_classes([AllowAny])
 def web_logout_view(request: Request) -> Response:
       refresh_token = request.COOKIES.get(REFRESH_TOKEN_COOKIE_NAME)
       if not refresh_token:

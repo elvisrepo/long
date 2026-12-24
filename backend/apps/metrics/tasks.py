@@ -18,13 +18,42 @@ from apps.metrics.ai_insights import (
 from apps.users.models import User, decrypt_value, encrypt_value
 
 
+REVIEW_JOB_TIMEOUT_SECONDS = 3600
+
+
 def review_job_key(user_id: str, job_id: str) -> str:
     return f"ai-weekly-job:{user_id}:{job_id}"
 
 
-@shared_task(ignore_result=True, soft_time_limit=110, time_limit=120, expires=3600)
+def active_review_key(user_id: str) -> str:
+    """Hold one account's in-flight job id so it cannot flood the shared worker."""
+    return f"ai-weekly-active:{user_id}"
+
+
+def release_active_review(user_id: str, job_id: str) -> None:
+    cache = caches["ai_insights"]
+    key = active_review_key(user_id)
+    if cache.get(key) == job_id:
+        cache.delete(key)
+
+
+@shared_task(
+    ignore_result=True,
+    soft_time_limit=110,
+    time_limit=120,
+    expires=REVIEW_JOB_TIMEOUT_SECONDS,
+)
 def generate_weekly_review_task(
     user_id: str, timezone_name: str, job_id: str, model: str | None = None
+) -> None:
+    try:
+        _generate_weekly_review(user_id, timezone_name, job_id, model)
+    finally:
+        release_active_review(user_id, job_id)
+
+
+def _generate_weekly_review(
+    user_id: str, timezone_name: str, job_id: str, model: str | None
 ) -> None:
     cache = caches["ai_insights"]
     selected_model = model or settings.NVIDIA_INSIGHTS_MODEL
@@ -38,7 +67,7 @@ def generate_weekly_review_task(
         cache.set(
             key,
             encrypt_value(json.dumps({"status": "ready", "result": saved.as_result()})),
-            timeout=3600,
+            timeout=REVIEW_JOB_TIMEOUT_SECONDS,
         )
         return
     user = User.objects.filter(pk=user_id).first()
@@ -91,6 +120,6 @@ def generate_weekly_review_task(
                 },
             )
     if User.objects.filter(pk=user_id).exists():
-        cache.set(key, encrypt_value(json.dumps(result)), timeout=3600)
+        cache.set(key, encrypt_value(json.dumps(result)), timeout=REVIEW_JOB_TIMEOUT_SECONDS)
     else:
         cache.delete(key)
