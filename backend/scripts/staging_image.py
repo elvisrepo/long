@@ -23,6 +23,19 @@ ACCEPTED_STAGING_HIGH_FINDINGS = {
     "CVE-2026-78408": ("util-linux", "2.41.5-0+deb13u1"),
     "CVE-2026-78409": ("util-linux", "2.41.5-0+deb13u1"),
     "CVE-2026-78410": ("util-linux", "2.41.5-0+deb13u1"),
+    # Operator-approved 2026-12-24 for presentation staging only: Debian Trixie
+    # has no fixed perl, and the affected CPAN::Meta::YAML module is not
+    # installed (the image only contains perl-base).
+    "CVE-2026-148636": ("perl", "5.40.1-6+deb13u1"),
+}
+
+# CRITICAL findings block unless listed here; HIGH approvals never apply.
+ACCEPTED_STAGING_CRITICAL_FINDINGS = {
+    # Operator-approved 2026-12-24 for presentation staging only: Debian Trixie
+    # has no fixed perl, and the affected Module::Load is not installed (the
+    # image only contains perl-base); exact package/version matching.
+    "CVE-2026-151128": ("perl", "5.40.1-6+deb13u1"),
+    "CVE-2026-151129": ("perl", "5.40.1-6+deb13u1"),
 }
 
 
@@ -90,13 +103,13 @@ def review_scan_findings(report: Mapping[str, object]) -> None:
                 attributes_by_key.get("package_name"),
                 attributes_by_key.get("package_version"),
             )
-        if severity == "CRITICAL":
-            raise StagingImageError(f"unapproved {severity} finding: {name}")
-        if severity != "HIGH":
+        approvals = {
+            "CRITICAL": ACCEPTED_STAGING_CRITICAL_FINDINGS,
+            "HIGH": ACCEPTED_STAGING_HIGH_FINDINGS,
+        }.get(severity if isinstance(severity, str) else "")
+        if approvals is None:
             continue
-        accepted_package = (
-            ACCEPTED_STAGING_HIGH_FINDINGS.get(name) if isinstance(name, str) else None
-        )
+        accepted_package = approvals.get(name) if isinstance(name, str) else None
         if accepted_package is None or package != accepted_package:
             raise StagingImageError(f"unapproved {severity} finding: {name}")
 
