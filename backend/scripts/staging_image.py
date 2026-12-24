@@ -17,6 +17,12 @@ ACCEPTED_STAGING_HIGH_FINDINGS = {
     # Operator-approved for presentation staging only; exact package/version.
     "CVE-2026-5435": ("glibc", "2.41-12+deb13u4"),
     "CVE-2026-19499": ("glibc", "2.41-12+deb13u4"),
+    # Operator-approved 2026-12-24 for presentation staging only while Debian
+    # Trixie (incl. trixie-security) has no fixed util-linux; exact version.
+    "CVE-2026-76642": ("util-linux", "2.41.5-0+deb13u1"),
+    "CVE-2026-78408": ("util-linux", "2.41.5-0+deb13u1"),
+    "CVE-2026-78409": ("util-linux", "2.41.5-0+deb13u1"),
+    "CVE-2026-78410": ("util-linux", "2.41.5-0+deb13u1"),
 }
 
 
