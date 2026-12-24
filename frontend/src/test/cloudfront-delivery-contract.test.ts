@@ -288,4 +288,50 @@ describe("CloudFront delivery contract", () => {
       },
     });
   });
+
+  it("sends browser security headers with every static response", () => {
+    const contract = loadContract();
+
+    expect(contract).toMatchObject({
+      static_response_headers_policy: {
+        type: "custom",
+        associated_behaviors: ["immutable_assets", "application_shell"],
+        strict_transport_security: {
+          max_age_seconds: 300,
+          include_subdomains: false,
+          preload: false,
+          override: true,
+        },
+        frame_options: { value: "DENY", override: true },
+        content_type_options: { nosniff: true, override: true },
+        referrer_policy: { value: "same-origin", override: true },
+      },
+    });
+  });
+
+  it("limits static pages to same-origin code without inline or eval", () => {
+    const policy = (
+      loadContract().static_response_headers_policy as {
+        content_security_policy: { value: string; override: boolean };
+      }
+    ).content_security_policy;
+    const directives = Object.fromEntries(
+      policy.value.split(";").map((directive) => {
+        const [name, ...sources] = directive.trim().split(/\s+/);
+        return [name, sources];
+      }),
+    );
+
+    expect(policy.override).toBe(true);
+    expect(directives).toMatchObject({
+      "default-src": ["'self'"],
+      "script-src": ["'self'"],
+      "style-src": ["'self'"],
+      "connect-src": ["'self'"],
+      "object-src": ["'none'"],
+      "base-uri": ["'self'"],
+      "frame-ancestors": ["'none'"],
+    });
+    expect(policy.value).not.toMatch(/unsafe-(inline|eval)|\*/);
+  });
 });

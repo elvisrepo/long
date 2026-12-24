@@ -11,7 +11,7 @@ export function WorkoutOrderControls({
   disabled,
   run,
 }: {
-  kind: "session-exercises" | "sets";
+  kind: "session-exercises";
   id: string;
   label: string;
   index: number;

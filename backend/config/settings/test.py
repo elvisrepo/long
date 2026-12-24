@@ -9,7 +9,7 @@ from .base import SIMPLE_JWT as BASE_SIMPLE_JWT
 STRIPE_SECRET_KEY = "sk_test_fake"
 STRIPE_WEBHOOK_SECRET = "whsec_fake"
 NVIDIA_API_KEY = ""
-NVIDIA_INSIGHTS_MODEL = "deepseek-ai/deepseek-v4.1-flash"
+NVIDIA_INSIGHTS_MODEL = "nvidia/nemotron-3.5-super-vl-120b-a12b"
 CELERY_TASK_ALWAYS_EAGER = True
 CACHES = {
     "default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"},

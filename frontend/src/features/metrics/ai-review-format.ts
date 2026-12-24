@@ -19,6 +19,23 @@ export function formatReviewRange(period: InsightSnapshot["period"]): string {
       : date(from);
   return `${start}–${date(to, true)}`;
 }
+/** Why Generate is unavailable, pointing to where the user's records end. */
+export function emptyPeriodMessage(
+  period: InsightSnapshot["period"],
+  latestRecordOn: string | null,
+): string {
+  const range = formatReviewRange(period);
+  if (!latestRecordOn)
+    return `No records from ${range} yet. Log or sync data to get suggestions.`;
+  // Periods end yesterday, so a later record can only be from today.
+  if (latestRecordOn > period.to)
+    return `No records from ${range}. Today's entries are included from tomorrow.`;
+  const latest = formatReviewRange({
+    from: latestRecordOn,
+    to: latestRecordOn,
+  });
+  return `No records from ${range}. Your latest records are from ${latest}.`;
+}
 export function formatReviewGenerated(
   timestamp: string,
   timezone: string,

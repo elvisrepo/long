@@ -1,23 +1,8 @@
-import { useEffect, useRef, useState, type PointerEvent } from "react";
+import { useState, type PointerEvent } from "react";
 import { Modal } from "../../components/modal";
 import * as api from "./workout-api";
+import { useDragReorder } from "./use-drag-reorder";
 import { setLabel, type RunAction } from "./workout-navigation";
-
-type DragMotion = {
-  id: string;
-  offset: number;
-  shifts: Record<string, number>;
-  dragging: boolean;
-};
-type DragSession = {
-  id: string;
-  target: string;
-  order: string[];
-  startY: number;
-  boxes: { id: string; top: number; height: number }[];
-  gap: number;
-  motion: DragMotion;
-};
 
 export function WorkoutExerciseLog({
   workout: w,
@@ -43,49 +28,31 @@ export function WorkoutExerciseLog({
   const [confirm, setConfirm] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
-  const [motion, setMotion] = useState<DragMotion | null>(null);
-  const [savedOrder, setSavedOrder] = useState<{
-    base: string;
-    items: api.WorkoutExercise[];
-  } | null>(null);
-  const list = useRef<HTMLDivElement>(null);
-  const hold = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const origin = useRef({ x: 0, y: 0 });
-  const suppressClick = useRef<string | null>(null);
-  const drag = useRef<DragSession | null>(null);
+  const { attachList, ...order } = useDragReorder({
+    ids: w.exercises.map((item) => item.id),
+    idAttribute: "exercise-id",
+    disabled: busy || pending || w.is_finished,
+    run,
+    save: (next, expected) =>
+      api.actOnWorkoutExercises(w.id, {
+        action: "reorder",
+        exercise_ids: next,
+        expected_order: expected,
+      }),
+  });
   const mode = active || selecting || navigation;
-  const locked = busy || pending;
-  const serverOrder = w.exercises.map((item) => item.id).join(",");
-  const exercises =
-    savedOrder?.base === serverOrder ? savedOrder.items : w.exercises;
-  const selectedItems = exercises.filter((item) => selected.has(item.id));
-  const ids = exercises.map((item) => item.id);
-  useEffect(
-    () => () => {
-      if (hold.current) clearTimeout(hold.current);
-    },
-    [],
+  const locked = busy || pending || order.pending;
+  const exercises = order.order.map(
+    (id) => w.exercises.find((item) => item.id === id)!,
   );
-  useEffect(() => {
-    if (!navigation) return;
-    const element = list.current!;
-    const preventScroll = (event: TouchEvent) => {
-      if (drag.current) event.preventDefault();
-    };
-    element.addEventListener("touchmove", preventScroll, { passive: false });
-    return () => element.removeEventListener("touchmove", preventScroll);
-  }, [navigation]);
-  function cancelHold() {
-    if (hold.current) clearTimeout(hold.current);
-    hold.current = null;
-  }
+  const selectedItems = exercises.filter((item) => selected.has(item.id));
+  const ids = order.order;
+  const shownError = error || order.error;
   function finish() {
-    cancelHold();
+    order.reset();
     setActive(false);
     setSelected(new Set());
     setError("");
-    setMotion(null);
-    drag.current = null;
     onDone?.();
   }
   function toggle(id: string) {
@@ -97,144 +64,18 @@ export function WorkoutExerciseLog({
     });
   }
   function beginHold(event: PointerEvent<HTMLButtonElement>, id: string) {
-    if (locked || w.is_finished || (mode && !navigation) || event.button > 0)
-      return;
-    cancelHold();
-    origin.current = { x: event.clientX, y: event.clientY };
-    const element = event.currentTarget;
-    const pointer = {
-      button: event.button,
-      clientY: event.clientY,
-      pointerId: event.pointerId,
-      currentTarget: element,
-      preventDefault: () => {},
-    };
-    hold.current = setTimeout(() => {
-      if (navigation) startDrag(pointer, id);
-      else {
-        setActive(true);
-        setSelected(new Set([id]));
-      }
-      suppressClick.current = id;
-    }, 500);
-  }
-  function animationDelay() {
-    const reduced = window.matchMedia?.(
-      "(prefers-reduced-motion: reduce)",
-    ).matches;
-    return new Promise<void>((resolve) =>
-      window.setTimeout(resolve, reduced ? 0 : 180),
-    );
-  }
-  function reorder(
-    id: string,
-    destination: string,
-    expected = ids,
-    settling?: DragMotion,
-  ) {
-    if (locked || w.is_finished || id === destination) {
-      if (settling) {
-        const resting = { ...settling, dragging: false };
-        setMotion(resting);
-        void animationDelay().then(() =>
-          setMotion((current) => (current === resting ? null : current)),
-        );
-      }
-      return;
-    }
-    const next = expected.filter((value) => value !== id);
-    next.splice(expected.indexOf(destination), 0, id);
-    setPending(true);
-    setError("");
-    const landed = settling ? animationDelay() : Promise.resolve();
-    run(async () => {
-      try {
-        const saved = await api.actOnWorkoutExercises(w.id, {
-          action: "reorder",
-          exercise_ids: next,
-          expected_order: expected,
-        });
-        await landed;
-        setSavedOrder({ base: serverOrder, items: saved.exercises });
-        setMotion(null);
-      } catch (reason) {
-        setError(
-          reason instanceof Error
-            ? reason.message
-            : "Order couldn't be saved. Refresh and retry.",
-        );
-        if (settling) {
-          setMotion({ ...settling, shifts: {}, offset: 0, dragging: false });
-          await animationDelay();
-        }
-        setMotion(null);
-      } finally {
-        setPending(false);
-      }
-    });
-  }
-  function startDrag(
-    event: Pick<
-      PointerEvent<HTMLButtonElement>,
-      "button" | "clientY" | "pointerId" | "currentTarget" | "preventDefault"
-    >,
-    id: string,
-  ) {
-    if (locked || event.button > 0) return;
-    event.preventDefault();
-    const boxes = Array.from(
-      list.current!.querySelectorAll<HTMLElement>("[data-exercise-id]"),
-    ).map((element) => {
-      const rect = element.getBoundingClientRect();
-      return {
-        id: element.dataset.exerciseId!,
-        top: rect.top,
-        height: rect.height,
-      };
-    });
-    const initial = { id, offset: 0, shifts: {}, dragging: true };
-    drag.current = {
+    if (mode && !navigation) return;
+    // Navigation rows lift for dragging; overview rows enter selection instead.
+    order.beginHold(
+      event,
       id,
-      target: id,
-      order: ids,
-      startY: event.clientY,
-      boxes,
-      gap: boxes.length > 1 ? boxes[1].top - boxes[0].top - boxes[0].height : 0,
-      motion: initial,
-    };
-    setMotion(initial);
-    event.currentTarget.setPointerCapture?.(event.pointerId);
-  }
-  function moveDrag(event: PointerEvent<HTMLButtonElement>) {
-    const current = drag.current;
-    if (!current) return;
-    const offset = event.clientY - current.startY;
-    const source = current.boxes.find((box) => box.id === current.id)!;
-    const center = source.top + source.height / 2 + offset;
-    const others = current.boxes.filter((box) => box.id !== current.id);
-    const index = others.filter(
-      (box) => center > box.top + box.height / 2,
-    ).length;
-    const projected = others.map((box) => box.id);
-    projected.splice(index, 0, current.id);
-    current.target = current.order[projected.indexOf(current.id)];
-    const shifts: Record<string, number> = {};
-    let top = current.boxes[0].top;
-    for (const id of projected) {
-      const box = current.boxes.find((box) => box.id === id)!;
-      shifts[id] = top - box.top;
-      top += box.height + current.gap;
-    }
-    current.motion = { id: current.id, offset, shifts, dragging: true };
-    setMotion(current.motion);
-  }
-  function drop() {
-    const current = drag.current;
-    drag.current = null;
-    if (!current) return;
-    const settling = { ...current.motion, dragging: false };
-    setMotion(settling);
-    reorder(current.id, current.target, current.order, settling);
+      navigation
+        ? undefined
+        : () => {
+            setActive(true);
+            setSelected(new Set([id]));
+          },
+    );
   }
   return (
     <div
@@ -295,23 +136,19 @@ export function WorkoutExerciseLog({
           ↓
         </p>
       )}
-      {error && !confirm && <p role="alert">{error}</p>}
-      {pending && <p role="status">Saving workout…</p>}
-      <div className="workout-home-exercises" ref={list}>
+      {shownError && !confirm && <p role="alert">{shownError}</p>}
+      {(pending || order.pending) && <p role="status">Saving workout…</p>}
+      <div className="workout-home-exercises" ref={attachList}>
         {exercises.map((item) => (
           <div
             key={item.id}
             data-exercise-id={item.id}
-            className={`workout-home-exercise${item.group_name ? " workout-group-mark" : ""}${(navigation ? currentExerciseId === item.id : mode && selected.has(item.id)) ? " is-selected" : ""}${motion?.dragging && motion.id === item.id ? " is-dragging" : ""}${motion && !motion.dragging ? " is-settling" : ""}`}
+            className={`workout-home-exercise${item.group_name ? " workout-group-mark" : ""}${(navigation ? currentExerciseId === item.id : mode && selected.has(item.id)) ? " is-selected" : ""}${order.rowClass(item.id)}`}
             style={{
               borderInlineStartColor: item.group_name
                 ? (item.group_colour ?? "#007f68")
                 : undefined,
-              transform: motion
-                ? `translate3d(0, ${motion.dragging && motion.id === item.id ? motion.offset : (motion.shifts[item.id] ?? 0)}px, 0)${motion.dragging && motion.id === item.id ? " scale(1.015)" : ""}`
-                : undefined,
-              transition: motion ? undefined : "none",
-              zIndex: motion?.id === item.id ? 2 : undefined,
+              ...order.rowStyle(item.id),
             }}
           >
             <button
@@ -328,32 +165,14 @@ export function WorkoutExerciseLog({
               disabled={locked}
               onPointerDown={(event) => beginHold(event, item.id)}
               onPointerUp={() => {
-                cancelHold();
-                if (navigation && drag.current) drop();
+                order.cancelHold();
+                if (navigation && order.dragging()) order.drop();
               }}
-              onPointerCancel={() => {
-                cancelHold();
-                if (navigation) {
-                  drag.current = null;
-                  setMotion(null);
-                }
-              }}
+              onPointerCancel={order.pointerLost}
               onPointerLeave={() => {
-                if (!drag.current) cancelHold();
+                if (!order.dragging()) order.cancelHold();
               }}
-              onPointerMove={(event) => {
-                if (navigation && drag.current) {
-                  moveDrag(event);
-                  return;
-                }
-                if (
-                  Math.hypot(
-                    event.clientX - origin.current.x,
-                    event.clientY - origin.current.y,
-                  ) > 10
-                )
-                  cancelHold();
-              }}
+              onPointerMove={order.trackPointer}
               onContextMenu={(event) => {
                 if (navigation) {
                   event.preventDefault();
@@ -384,10 +203,7 @@ export function WorkoutExerciseLog({
                 }
               }}
               onClick={() => {
-                cancelHold();
-                const held = suppressClick.current;
-                suppressClick.current = null;
-                if (held === item.id) return;
+                if (order.consumeHeldClick(item.id)) return;
                 if (navigation) onOpen(item.id);
                 else if (mode) toggle(item.id);
                 else onOpen(item.id);
@@ -456,33 +272,12 @@ export function WorkoutExerciseLog({
                 aria-label={`Reorder ${item.exercise_name}`}
                 disabled={locked || w.is_finished}
                 title="Drag to reorder, or use arrow keys"
-                onPointerDown={(event) => startDrag(event, item.id)}
-                onPointerMove={moveDrag}
-                onPointerUp={drop}
-                onPointerCancel={() => {
-                  drag.current = null;
-                  setMotion(null);
-                }}
-                onLostPointerCapture={() => {
-                  if (drag.current) {
-                    drag.current = null;
-                    setMotion(null);
-                  }
-                }}
-                onKeyDown={(event) => {
-                  const index = ids.indexOf(item.id);
-                  const destination =
-                    index +
-                    (event.key === "ArrowUp"
-                      ? -1
-                      : event.key === "ArrowDown"
-                        ? 1
-                        : 0);
-                  if (destination !== index) {
-                    event.preventDefault();
-                    if (ids[destination]) reorder(item.id, ids[destination]);
-                  }
-                }}
+                onPointerDown={(event) => order.startDrag(event, item.id)}
+                onPointerMove={order.moveDrag}
+                onPointerUp={order.drop}
+                onPointerCancel={order.pointerLost}
+                onLostPointerCapture={order.pointerLost}
+                onKeyDown={(event) => order.moveByKey(event, item.id)}
               >
                 <span aria-hidden="true">↕</span>
               </button>

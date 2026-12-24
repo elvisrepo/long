@@ -651,7 +651,8 @@ Training now leads with a compact exercise selector and the saved-set table.
 Strength rows show saved unit, weight and reps in columns; other tracking types
 retain exact value labels. Tapping values edits that row; the separate checkbox
 updates completion. Editing keeps existing completion rather than completing a
-planned set. Manage sets reveals the existing order controls explicitly.
+planned set. Manage sets reveals the existing order controls explicitly
+(superseded 2026-12-24 by set drag ordering below).
 
 The entry form follows the log, with primary Save completed set, secondary Add
 planned set, and an optional Comment disclosure (existing edit comments open).
@@ -1033,3 +1034,20 @@ Combining planned-only status with performance conditions is rejected visibly.
 Month/List mode, category dots, category labels, list set details and panel choices
 are stored per owner/device. Unavailable or malformed storage falls back safely;
 filters are transient. No backend schema, endpoints or route parameters changed.
+
+
+### Set drag ordering — 2026-12-24
+
+Saved sets in the Training log reorder like exercises, without the former Manage
+sets disclosure and its up/down buttons. Each set row has a move handle after the
+completion checkbox; dragging it, holding the values for 500 ms, or Arrow Up/Down
+on the focused handle lifts the row. Rows animate into place and nothing is saved
+until drop. One request sends the complete new order with the order it replaced
+(`POST session-exercises/{uuid}/sets/reorder/`); a stale order returns 409 and the
+previous order stays visible with the error. Finished workouts disable the handles.
+
+Exercise and set lists share `use-drag-reorder.ts`. On touch, browsers cancel the
+pointer as soon as a press could become a pan, so a held row follows the finger
+through non-passive touch events. When Chrome delivers uncancelable touchmoves
+(a touch that began while the page was still coasting from a flick), the lift is
+dropped instead of fighting the scroll; the user holds again once the page stops.

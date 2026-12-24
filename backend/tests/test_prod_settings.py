@@ -255,6 +255,18 @@ def test_prod_settings_trust_alb_forwarded_https_header() -> None:
     assert json.loads(result.stdout) == ["HTTP_X_FORWARDED_PROTO", "https"]
 
 
+def test_prod_settings_identify_clients_behind_cloudfront_and_nginx() -> None:
+    result = read_prod_setting(valid_prod_environment(), "REST_FRAMEWORK")
+
+    assert result.returncode == 0, result.stderr
+    rest_framework = json.loads(result.stdout)
+    # Viewer -> CloudFront -> Nginx: the client is second from the right.
+    assert rest_framework["NUM_PROXIES"] == 2
+    assert rest_framework["DEFAULT_PERMISSION_CLASSES"] == [
+        "rest_framework.permissions.IsAuthenticated"
+    ]
+
+
 def test_prod_settings_redirect_http_to_https() -> None:
     result = read_prod_setting(
         valid_prod_environment(),
