@@ -30,6 +30,7 @@ export const Route = createFileRoute("/analytics/ai")({
 
 import { AiReviewEvidence } from "../features/metrics/ai-review-evidence";
 import {
+  emptyPeriodMessage,
   formatReviewRange,
   formatReviewGenerated,
   formatReviewExact,
@@ -108,8 +109,11 @@ function AiInsightsRoute() {
         ? null
         : !preview.data?.available
           ? "AI generation is not configured yet. Review Provider settings to connect or check your key."
-          : !hasData
-            ? "No tracker data in the selected completed period yet."
+          : !hasData && snapshot
+            ? emptyPeriodMessage(
+                snapshot.period,
+                preview.data?.latest_record_on ?? null,
+              )
             : preview.isFetching
               ? "Updating the data preview…"
               : null;

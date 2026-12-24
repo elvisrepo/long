@@ -25,6 +25,7 @@ from rest_framework.views import APIView
 from apps.metrics.ai_insights import (
     build_weekly_snapshot,
     available_review_models,
+    latest_record_on,
     TIMEFRAME_DAYS,
 )
 from apps.metrics.models import WeeklyAiReview
@@ -155,6 +156,9 @@ class WeeklyAiInsightsView(APIView):
                 ),
                 "model": settings.NVIDIA_INSIGHTS_MODEL,
                 "models": available_review_models(),
+                "latest_record_on": latest_record_on(
+                    user=request.user, zone=zone, now=timezone.now()
+                ),
                 "snapshot": build_weekly_snapshot(
                     user=request.user,
                     zone=zone,

@@ -39,8 +39,9 @@ def release_active_review(user_id: str, job_id: str) -> None:
 
 @shared_task(
     ignore_result=True,
-    soft_time_limit=110,
-    time_limit=120,
+    # The slowest review model may take 150 s; leave time to save its result.
+    soft_time_limit=170,
+    time_limit=180,
     expires=REVIEW_JOB_TIMEOUT_SECONDS,
 )
 def generate_weekly_review_task(

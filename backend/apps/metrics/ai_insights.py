@@ -1,5 +1,6 @@
 """Compact, identity-free summaries of actual tracker records for AI suggestions."""
 
+from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 import json
 import logging
@@ -10,7 +11,7 @@ from zoneinfo import ZoneInfo
 
 from django.contrib.auth.models import AbstractBaseUser
 from django.conf import settings
-from django.db.models import Count, Q, Sum
+from django.db.models import Count, Max, Q, Sum
 from rest_framework.exceptions import APIException
 
 from apps.metrics.ai_tracker_summaries import tracker_details, workout_details
@@ -27,18 +28,48 @@ PROMPT_VERSION = "weekly-v3"
 logger = logging.getLogger(__name__)
 TIMEFRAME_DAYS = {"day": 1, "week": 7, "month": 30}
 
+
+@dataclass(frozen=True)
+class ReviewModel:
+    label: str
+    timeout_seconds: int = 90
+    # Model-specific overrides merged into the chat-completions request body.
+    request: dict[str, Any] = field(default_factory=dict)
+
+
+# Benchmarked 2026-12-24 with the real prompt and validator (see
+# reference_docs/knowledge/50-ai-review-models.md). Other NVIDIA catalog models
+# timed out, returned 404 for the account, or are no longer offered.
 SUPPORTED_MODELS = {
-    "nvidia/nemotron-3.5-super-vl-120b-a12b": "Nemotron 3.5 Super VL",
-    "deepseek-ai/deepseek-v4.1-flash": "DeepSeek V4.1 Flash",
-    "z-ai/glm-5.3-flash": "GLM 5.3 Flash",
-    "nvidia/nemotron-3-super-120b-a12b": "Nemotron 3 Super",
+    "nvidia/nemotron-3.5-super-vl-120b-a12b": ReviewModel(
+        "Nemotron 3.5 Super VL (fast)",
+        # The backend already computes the statistics. Reserve the bounded output
+        # for the report instead of spending it on an internal reasoning trace.
+        request={
+            "chat_template_kwargs": {"enable_thinking": False},
+            "temperature": 1.0,
+        },
+    ),
+    "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning": ReviewModel(
+        "Nemotron 3 Nano Omni (thorough, ~1 min)",
+        timeout_seconds=150,
+        # Typical reasoning is 2-3.5k tokens; the budget stops rare runaway
+        # traces that otherwise exhaust max_tokens before any answer.
+        request={"reasoning_budget": 3000},
+    ),
 }
 
 
+def review_model(model_id: str) -> ReviewModel:
+    """Settings or env may name an unlisted model; it gets plain defaults."""
+    return SUPPORTED_MODELS.get(model_id, ReviewModel(model_id))
+
+
 def available_review_models() -> list[dict[str, str]]:
-    models = {**SUPPORTED_MODELS}
-    models.setdefault(settings.NVIDIA_INSIGHTS_MODEL, settings.NVIDIA_INSIGHTS_MODEL)
-    return [{"id": key, "label": label} for key, label in models.items()]
+    ids = [*SUPPORTED_MODELS]
+    if settings.NVIDIA_INSIGHTS_MODEL not in SUPPORTED_MODELS:
+        ids.append(settings.NVIDIA_INSIGHTS_MODEL)
+    return [{"id": key, "label": review_model(key).label} for key in ids]
 
 
 SECTION_EVIDENCE = {
@@ -130,7 +161,8 @@ def generate_weekly_review(
     selected_model = model or settings.NVIDIA_INSIGHTS_MODEL
     if selected_model not in {item["id"] for item in available_review_models()}:
         raise WeeklyReviewFailed("Choose a supported NVIDIA model.")
-    body = {
+    config = review_model(selected_model)
+    body: dict[str, Any] = {
         "model": selected_model,
         "messages": [
             {"role": "system", "content": SYSTEM_PROMPT},
@@ -140,20 +172,8 @@ def generate_weekly_review(
         "top_p": 0.95,
         "max_tokens": 8000,
         "stream": False,
+        **config.request,
     }
-    if selected_model in {
-        "nvidia/nemotron-3-super-120b-a12b",
-        "nvidia/nemotron-3.5-super-vl-120b-a12b",
-    }:
-        # The backend already computes the statistics. Reserve the bounded output
-        # for the report instead of spending it on an internal reasoning trace.
-        body["chat_template_kwargs"] = {"enable_thinking": False}
-        body["temperature"] = 1.0
-    if selected_model == "z-ai/glm-5.3-flash":
-        body["reasoning_effort"] = "low"
-    elif selected_model == "deepseek-ai/deepseek-v4.1-flash":
-        body["reasoning_effort"] = 1
-        body["temperature"] = 1.0
     request = Request(
         "https://integrate.api.nvidia.com/v1/chat/completions",
         data=json.dumps(body).encode(),
@@ -165,16 +185,13 @@ def generate_weekly_review(
     )
     stage = "transport"
     try:
-        with urlopen(request, timeout=90) as response:
+        with urlopen(request, timeout=config.timeout_seconds) as response:
             raw = response.read(131073)
         stage = "format"
         if len(raw) > 131072:
             raise ValueError("Oversized response")
         content = json.loads(raw)["choices"][0]["message"]["content"]
-        # Some chat models wrap otherwise valid JSON in a Markdown fence.
-        if content.startswith("```json\n") and content.rstrip().endswith("```"):
-            content = content.strip()[8:-3].strip()
-        review = json.loads(content)
+        review = first_json_object(content)
         stage = "validation"
         return validate_review(review, snapshot)
     except HTTPError as error:
@@ -205,7 +222,8 @@ def generate_weekly_review(
             selected_model,
         )
         raise WeeklyReviewFailed(
-            f"NVIDIA did not respond in time for {selected_model} (90 seconds). "
+            f"NVIDIA did not respond in time for {selected_model} "
+            f"({config.timeout_seconds} seconds). "
             "Your saved reviews are unchanged. Try another model or retry later."
         ) from None
     except (
@@ -238,44 +256,57 @@ def generate_weekly_review(
         ) from None
 
 
+def first_json_object(content: str) -> Any:
+    """Decode the first complete JSON object, ignoring fences and trailing text."""
+    start = content.find("{")
+    if start < 0:
+        raise ValueError("No JSON object")
+    return json.JSONDecoder().raw_decode(content, start)[0]
+
+
+def _supported_suggestion(item: Any, evidence: dict[str, Any]) -> bool:
+    if (
+        not isinstance(item, dict)
+        or set(item) != {"text", "evidence_keys"}
+        or not isinstance(item["text"], str)
+        or not 1 <= len(item["text"].strip()) <= 2000
+    ):
+        return False
+    keys = item["evidence_keys"]
+    if (
+        not isinstance(keys, list)
+        or not 1 <= len(keys) <= 10
+        or any(not isinstance(key, str) or key not in evidence for key in keys)
+        or len(set(keys)) != len(keys)
+    ):
+        return False
+    return any(
+        evidence[key]
+        .get(period, {})
+        .get("observed_days", evidence[key].get(period, {}).get("logged_days", 0))
+        for key in keys
+        for period in ("current", "previous")
+    )
+
+
 def validate_review(review: Any, snapshot: dict[str, Any]) -> dict[str, Any]:
     if snapshot.get("prompt_version") == PROMPT_VERSION:
         if not isinstance(review, dict) or set(review) != {"suggestions"}:
             raise ValueError("Invalid suggestions")
         items = review["suggestions"]
-        if not isinstance(items, list) or not 1 <= len(items) <= 5:
+        if not isinstance(items, list):
             raise ValueError("Missing suggestions")
-        for item in items:
-            if (
-                not isinstance(item, dict)
-                or set(item) != {"text", "evidence_keys"}
-                or not isinstance(item["text"], str)
-                or not 1 <= len(item["text"].strip()) <= 2000
-            ):
-                raise ValueError("Invalid suggestion text")
-            keys = item["evidence_keys"]
-            if (
-                not isinstance(keys, list)
-                or not 1 <= len(keys) <= 10
-                or any(
-                    not isinstance(key, str) or key not in snapshot["evidence"]
-                    for key in keys
-                )
-                or len(set(keys)) != len(keys)
-            ):
-                raise ValueError("Unknown or missing evidence")
-            if not any(
-                snapshot["evidence"][key]
-                .get(period, {})
-                .get(
-                    "observed_days",
-                    snapshot["evidence"][key].get(period, {}).get("logged_days", 0),
-                )
-                for key in keys
-                for period in ("current", "previous")
-            ):
-                raise ValueError("Empty supporting evidence")
-        return review
+        # One unsupported suggestion must not discard the supported ones.
+        kept = [
+            item for item in items if _supported_suggestion(item, snapshot["evidence"])
+        ]
+        if not 1 <= len(kept) <= 5:
+            raise ValueError("No supported suggestions")
+        if len(kept) < len(items):
+            logger.info(
+                "AI review dropped %s unsupported suggestion(s)", len(items) - len(kept)
+            )
+        return {"suggestions": kept}
     if snapshot.get("prompt_version") == "weekly-v2":
         return _validate_comprehensive_review(review, snapshot)
     if not isinstance(review, dict) or set(review) != {"observations", "suggestion"}:
@@ -378,6 +409,65 @@ def _validate_comprehensive_review(
                 ):
                     raise ValueError("Unsupported connection")
     return review
+
+
+def latest_record_on(
+    *, user: AbstractBaseUser, zone: ZoneInfo, now: datetime
+) -> date | None:
+    """Local date of the newest record a review could use, up to now.
+
+    Mirrors the snapshot's sources and ownership filters so an empty review
+    period can point users to where their data actually ends.
+    """
+    from apps.diet.models import DietEntry
+    from apps.recovery.models import RecoveryEntry
+    from apps.stretching.models import StretchEntry
+    from apps.workouts.models import WorkoutSet
+
+    today = now.astimezone(zone).date()
+    latest_metric = (
+        MetricEntry.objects.filter(
+            user=user,
+            metric_definition__user__isnull=True,
+            metric_definition__is_default=True,
+            metric_definition__is_active=True,
+            recorded_at__lte=now,
+        )
+        .filter(Q(context__has_data__isnull=True) | Q(context__has_data=True))
+        .aggregate(latest=Max("recorded_at"))["latest"]
+    )
+    days = [latest_metric.astimezone(zone).date()] if latest_metric else []
+    dated = [
+        (Workout.objects.filter(user=user, is_finished=True), "performed_on"),
+        (
+            WorkoutSet.objects.filter(
+                workout_exercise__workout__user=user,
+                workout_exercise__exercise__category__user=user,
+                is_completed=True,
+            ),
+            "workout_exercise__workout__performed_on",
+        ),
+        (DietEntry.objects.filter(user=user, food__section__user=user), "performed_on"),
+        (
+            RecoveryEntry.objects.filter(user=user).filter(
+                Q(tool__user=user) | Q(tool__user__isnull=True)
+            ),
+            "performed_on",
+        ),
+        (
+            StretchEntry.objects.filter(user=user).filter(
+                Q(exercise__user=user) | Q(exercise__user__isnull=True)
+            ),
+            "performed_on",
+        ),
+    ]
+    for query, field_name in dated:
+        day = query.filter(**{f"{field_name}__lte": today}).aggregate(
+            latest=Max(field_name)
+        )["latest"]
+        if day:
+            days.append(day)
+    return max(days, default=None)
 
 
 def build_weekly_snapshot(

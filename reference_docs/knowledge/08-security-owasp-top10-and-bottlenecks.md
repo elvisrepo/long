@@ -629,3 +629,13 @@ strings with the validated model ID where applicable. Strict evidence validation
 still rejects unknown or duplicate citations. Diagnostic model probes used synthetic
 summaries and did not create or replace saved reviews. No automatic fallback or
 additional provider request is introduced into production generation.
+
+### AI review suggestion filtering — 24 December 2026
+
+Weekly-v3 validation now drops individual suggestions that cite unknown keys,
+only trackers without records, duplicate keys or malformed text, instead of
+discarding the whole review. Unsupported claims are still never shown or saved;
+the review fails when no supported suggestion remains. The drop is logged as a
+count only, never the suggestion text. Provider output is decoded from its first
+complete JSON object, so trailing text cannot smuggle a second payload into the
+result. Model selection stays a server allowlist (`50-ai-review-models.md`).

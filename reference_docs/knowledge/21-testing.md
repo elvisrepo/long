@@ -2602,3 +2602,18 @@ the capture guard observed no account mutations or runtime errors. The README
 identifies the local captures and supplied AI capture separately. Raw capture
 metadata stays under ignored `playground/`; the temporary authenticated browser
 state is removed after capture. Do not store credentials in capture scripts.
+
+### AI review models and validation — 2026-12-24
+
+`test_ai_insights.py` covers the two-model allowlist and labels, retired model IDs
+rejected before any provider call, per-model request settings (fast: thinking off;
+thorough: `reasoning_budget` 3000) and timeouts (90/150 s), a timeout message naming
+the model's limit, the Celery soft limit exceeding the slowest model by 15 s,
+first-JSON-object parsing (stray brace, second object, plain/json fences, preamble)
+and dropping unsupported suggestions while keeping supported ones. Unit tests mock
+`urlopen`; live model checks are manual benchmarks with synthetic data recorded in
+`50-ai-review-models.md`. A full-stack local check (API → Redis → Celery → NVIDIA
+with the server default key) returned ready reviews from both models (6 s / 44 s).
+`latest_record_on` tests cover the Berlin local-date boundary and ignore future,
+foreign and unfinished-without-sets records; `emptyPeriodMessage` covers no
+records, records ending before the period, and today-only records.
