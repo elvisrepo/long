@@ -2617,3 +2617,23 @@ with the server default key) returned ready reviews from both models (6 s / 44 s
 `latest_record_on` tests cover the Berlin local-date boundary and ignore future,
 foreign and unfinished-without-sets records; `emptyPeriodMessage` covers no
 records, records ending before the period, and today-only records.
+
+### Set drag ordering — 2026-12-24
+
+Backend `test_workout_ordering.py` covers the atomic set reorder: preserved set
+fields, stale `expected_order` 409 without writes, incomplete/duplicate/foreign IDs
+400, unauthenticated 401, foreign occurrence 404 and finished workout 400. The
+removed per-set move tests went with the endpoint.
+
+`workout-screen.test.tsx` covers keyboard, handle drag, hold-to-lift without
+opening the editor, a touch hold that survives the browser's `pointercancel`,
+an uncancelable touchmove that drops the lift, rejected-save rollback and
+disabled handles on finished workouts. The fixture Playwright journey reorders
+sets by mouse handle, press-and-hold and keyboard at 390/1440px, and at 390px
+dispatches real CDP touch input: a quick swipe still scrolls the page, and a
+500 ms hold then drag reorders while the scroll position stays fixed.
+
+Chrome marks a whole touch sequence uncancelable when it starts during a fling,
+so touch tests must let a previous flick come to rest before holding. Set-entry
+loops wait for each saved row (`recordSets`) because the entry form's post-save
+reset can overwrite the next weight under parallel load.

@@ -420,7 +420,7 @@ display. Both colour and mode are included in account export.
 | PATCH/DELETE | `/api/v1/workouts/sets/{uuid}/` | Partial set edit validated against combined values, or DELETE `204` |
 | POST | `/api/v1/workouts/sets/bulk/` | Atomic history update/delete of 1–100 sets with expected snapshots; `{affected_count}` `200` |
 | POST | `/api/v1/workouts/session-exercises/{uuid}/move/` | `{direction: "up" \| "down"}` moves one occurrence adjacent in its workout; complete Workout `200` |
-| POST | `/api/v1/workouts/sets/{uuid}/move/` | Same input; moves one set adjacent within its occurrence; complete Workout `200` |
+| POST | `/api/v1/workouts/session-exercises/{uuid}/sets/reorder/` | `{set_ids: UUID[], expected_order: UUID[]}`; unique complete set list of an owned, open occurrence; complete Workout `200`, stale order `409`, incomplete/duplicate/foreign IDs or finished workout `400`, foreign occurrence `404`; no partial writes. Replaced the per-set `sets/{uuid}/move/` on 2026-12-24 |
 
 Bulk history correction accepts `{action: "update" | "delete", sets:
 [{id, expected}], changes?}`. IDs are unique set UUIDs; `expected` is the complete

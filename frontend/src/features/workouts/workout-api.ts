@@ -515,13 +515,25 @@ export function reorderWorkoutExercise(
 }
 
 export function moveWorkoutItem(
-  kind: "session-exercises" | "sets",
+  kind: "session-exercises",
   id: string,
   direction: "up" | "down",
 ): Promise<Workout> {
   return request(`${kind}/${encodeURIComponent(id)}/move/`, "POST", {
     direction,
   });
+}
+
+export function reorderWorkoutSets(
+  itemId: string,
+  set_ids: string[],
+  expected_order: string[],
+): Promise<Workout> {
+  return request(
+    `session-exercises/${encodeURIComponent(itemId)}/sets/reorder/`,
+    "POST",
+    { set_ids, expected_order },
+  );
 }
 
 export const getWorkoutRoutines = (): Promise<WorkoutRoutine[]> =>

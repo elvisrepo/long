@@ -61,21 +61,49 @@ class MoveExerciseView(APIView):
         return Response(WorkoutSerializer(item.workout).data)
 
 
-class MoveSetView(APIView):
+class SetOrderInput(serializers.Serializer):
+    set_ids = serializers.ListField(child=serializers.UUIDField(), allow_empty=False)
+    expected_order = serializers.ListField(
+        child=serializers.UUIDField(), allow_empty=False
+    )
+
+    def validate(self, attrs: dict) -> dict:
+        if set(self.initial_data) - {"set_ids", "expected_order"}:
+            raise ValidationError("Only set_ids and expected_order can be supplied.")
+        if len(attrs["set_ids"]) != len(set(attrs["set_ids"])):
+            raise ValidationError("Include each set once.")
+        return attrs
+
+
+class SetOrderView(APIView):
+    """Save a complete dragged set order, rejecting orders based on stale data."""
+
     permission_classes = [IsAuthenticated]
 
     @transaction.atomic
-    def post(self, request: Request, set_id: str) -> Response:
+    def post(self, request: Request, item_id: str) -> Response:
         User.objects.select_for_update().get(pk=request.user.pk)
-        instance = get_object_or_404(
-            WorkoutSet.objects.select_related("workout_exercise__workout"),
-            pk=set_id,
-            workout_exercise__workout__user=request.user,
-            workout_exercise__exercise__category__user=request.user,
+        item = get_object_or_404(
+            WorkoutExercise.objects.select_related("workout"),
+            pk=item_id,
+            workout__user=request.user,
+            exercise__category__user=request.user,
         )
-        item = instance.workout_exercise
         require_open(item.workout)
-        serializer = MoveInput(data=request.data)
+        serializer = SetOrderInput(data=request.data)
         serializer.is_valid(raise_exception=True)
-        move_adjacent(item.sets.all(), set_id, serializer.validated_data["direction"])
+        data = serializer.validated_data
+        sets = list(item.sets.order_by("display_order", "id"))
+        if data["expected_order"] != [s.pk for s in sets]:
+            return Response(
+                {"detail": "Set order changed. Refresh before reordering."},
+                status=409,
+            )
+        by_id = {s.pk: s for s in sets}
+        if set(data["set_ids"]) != set(by_id):
+            raise ValidationError("Include every set of this exercise exactly once.")
+        reordered = [by_id[set_id] for set_id in data["set_ids"]]
+        for index, row in enumerate(reordered, start=1):
+            row.display_order = index * 10
+        WorkoutSet.objects.bulk_update(reordered, ["display_order"])
         return Response(WorkoutSerializer(item.workout).data)
