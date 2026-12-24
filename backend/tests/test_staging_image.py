@@ -258,3 +258,44 @@ def test_selects_the_single_linux_arm64_manifest() -> None:
     }
 
     assert linux_arm64_digest(index) == "sha256:" + "a" * 64
+
+
+UTIL_LINUX_CVES = [
+    "CVE-2026-76642",
+    "CVE-2026-78408",
+    "CVE-2026-78409",
+    "CVE-2026-78410",
+]
+
+
+def util_linux_report(name: str, version: str) -> dict:
+    return {
+        "imageScanStatus": {"status": "COMPLETE"},
+        "imageScanFindings": {
+            "findings": [
+                {
+                    "name": name,
+                    "severity": "HIGH",
+                    "attributes": [
+                        {"key": "package_name", "value": "util-linux"},
+                        {"key": "package_version", "value": version},
+                    ],
+                }
+            ]
+        },
+    }
+
+
+@pytest.mark.parametrize("name", UTIL_LINUX_CVES)
+def test_scan_gate_accepts_operator_approved_util_linux_findings_for_exact_version(
+    name: str,
+) -> None:
+    review_scan_findings(util_linux_report(name, "2.41.5-0+deb13u1"))
+
+
+@pytest.mark.parametrize("name", UTIL_LINUX_CVES)
+def test_scan_gate_rejects_util_linux_findings_for_a_different_version(
+    name: str,
+) -> None:
+    with pytest.raises(StagingImageError, match=f"unapproved HIGH finding: {name}"):
+        review_scan_findings(util_linux_report(name, "2.41.5-0+deb13u2"))
