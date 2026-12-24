@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -14,6 +14,8 @@ from unittest.mock import patch, MagicMock
 import json
 
 pytestmark = pytest.mark.django_db
+FAST_MODEL = "nvidia/nemotron-3.5-super-vl-120b-a12b"
+THOROUGH_MODEL = "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"
 URL = "/api/v1/metrics/analytics/ai-weekly/"
 
 
@@ -48,7 +50,7 @@ def test_detailed_tracker_input_includes_food_names_counts_and_owner_only_histor
     assert "Other account food" not in str(snapshot)
 
 
-@override_settings(NVIDIA_INSIGHTS_MODEL="nvidia/nemotron-3-super-120b-a12b")
+@override_settings(NVIDIA_INSIGHTS_MODEL="nvidia/nemotron-3.5-super-vl-120b-a12b")
 def test_nemotron_review_reserves_output_for_the_report() -> None:
     from apps.metrics.ai_insights import generate_weekly_review
 
@@ -95,7 +97,7 @@ def test_provider_gateway_failure_is_actionable_and_does_not_leak_body(
     assert "private provider response" not in str(caught.value.detail)
 
 
-@override_settings(NVIDIA_INSIGHTS_MODEL="nvidia/nemotron-3-super-120b-a12b")
+@override_settings(NVIDIA_INSIGHTS_MODEL="nvidia/nemotron-3.5-super-vl-120b-a12b")
 def test_provider_model_404_is_actionable_and_logs_only_safe_metadata(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -115,7 +117,7 @@ def test_provider_model_404_is_actionable_and_logs_only_safe_metadata(
         with pytest.raises(WeeklyReviewFailed) as caught:
             generate_weekly_review({"evidence": {}}, api_key="nvapi-secret-value")
     assert "Choose another model" in str(caught.value.detail)
-    assert "nvidia/nemotron-3-super-120b-a12b" in str(caught.value.detail)
+    assert "nvidia/nemotron-3.5-super-vl-120b-a12b" in str(caught.value.detail)
     assert "status=404" in caplog.text
     assert private not in str(caught.value.detail)
     assert private not in caplog.text
@@ -172,15 +174,17 @@ def clear_rate_limits():
     cache.clear()
 
 
-def pro_client() -> tuple[APIClient, User]:
-    user = User.objects.create_user(email="weekly-pro@example.com", password="test")
-    plan = SubscriptionPlan.objects.create(
+def pro_client(email: str = "weekly-pro@example.com") -> tuple[APIClient, User]:
+    user = User.objects.create_user(email=email, password="test")
+    plan, _ = SubscriptionPlan.objects.get_or_create(
         code="weekly-pro",
-        name="Pro",
-        analytics_enabled=True,
-        active_custom_metric_limit=10,
-        wearable_connection_limit=2,
-        sync_interval_minutes=15,
+        defaults={
+            "name": "Pro",
+            "analytics_enabled": True,
+            "active_custom_metric_limit": 10,
+            "wearable_connection_limit": 2,
+            "sync_interval_minutes": 15,
+        },
     )
     Subscription.objects.create(user=user, plan=plan, status="active")
     client = APIClient()
@@ -196,6 +200,7 @@ def test_preview_is_local_and_generation_requires_consent_and_configuration() ->
     assert response.data["available"] is False
     assert response["Cache-Control"] == "private, no-store"
     assert "evidence" in response.data["snapshot"]
+    assert response.data["latest_record_on"] is None
     assert client.post(URL, {"timezone": "UTC"}, format="json").status_code == 400
     assert (
         client.post(
@@ -243,7 +248,7 @@ def test_generate_from_owned_data_with_evidence_and_safe_errors(
         result = client.get(URL, {"job_id": job_id})
         assert result.data["status"] == "ready", result.data
         assert result.data["result"]["review"] == review
-        assert result.data["result"]["model"] == "deepseek-ai/deepseek-v4.1-flash"
+        assert result.data["result"]["model"] == FAST_MODEL
         request = provider.call_args.args[0]
         assert (
             request.get_header("Authorization")
@@ -386,36 +391,88 @@ def test_model_must_reference_existing_nonempty_evidence(keys: object) -> None:
         )
 
 
-@override_settings(NVIDIA_API_KEY="test-only-not-a-real-key")
-def test_existing_quota_and_cooldown_do_not_block_repeated_model_requests() -> None:
+def pro_client_with_hrv(email: str = "weekly-pro@example.com") -> tuple[APIClient, User]:
     from django.utils import timezone
     from datetime import timedelta
 
-    client, user = pro_client()
+    client, user = pro_client(email)
     MetricEntry.objects.create(
         user=user,
         metric_definition=MetricDefinition.objects.get(user=None, slug="hrv"),
         value=44,
         recorded_at=timezone.now() - timedelta(days=1),
     )
+    return client, user
+
+
+@override_settings(NVIDIA_API_KEY="test-only-not-a-real-key")
+def test_legacy_quota_and_cooldown_keys_do_not_block_sequential_reviews() -> None:
+    from django.utils import timezone
+
+    client, user = pro_client_with_hrv()
     cache = caches["ai_insights"]
     quota_key = f"ai-weekly-quota:{user.pk}:{timezone.now().date()}"
     cache.set(quota_key, 999)
     cache.set(f"ai-weekly-lock:{user.pk}", True, timeout=90)
+    # Eager tasks finish each review before the next request is sent.
     with patch(
-        "apps.metrics.ai_insights_views.generate_weekly_review_task.delay"
+        "apps.metrics.ai_insights.urlopen", side_effect=TimeoutError("unavailable")
     ) as provider:
-        for model in [
-            "deepseek-ai/deepseek-v4.1-flash",
-            "nvidia/nemotron-3.5-super-vl-120b-a12b",
-            "deepseek-ai/deepseek-v4.1-flash",
-        ]:
+        for model in [THOROUGH_MODEL, FAST_MODEL, THOROUGH_MODEL]:
             result = client.post(
                 URL, {"timezone": "UTC", "consent": True, "model": model}, format="json"
             )
             assert result.status_code == 202, result.data
         assert provider.call_count == 3
     assert cache.get(quota_key) == 999
+
+
+@override_settings(NVIDIA_API_KEY="test-only-not-a-real-key")
+def test_second_review_is_rejected_while_one_is_pending() -> None:
+    client, _ = pro_client_with_hrv()
+    with patch(
+        "apps.metrics.ai_insights_views.generate_weekly_review_task.delay"
+    ) as enqueue:
+        first = client.post(URL, {"timezone": "UTC", "consent": True}, format="json")
+        second = client.post(URL, {"timezone": "UTC", "consent": True}, format="json")
+
+    assert first.status_code == 202
+    assert second.status_code == 409
+    assert second.data["detail"] == (
+        "A review is already being generated. Wait for it to finish, then try again."
+    )
+    assert enqueue.call_count == 1
+
+
+@override_settings(NVIDIA_API_KEY="test-only-not-a-real-key")
+def test_pending_review_does_not_block_other_accounts() -> None:
+    client, _ = pro_client_with_hrv()
+    other_client, _ = pro_client_with_hrv("other-weekly-pro@example.com")
+    with patch("apps.metrics.ai_insights_views.generate_weekly_review_task.delay"):
+        first = client.post(URL, {"timezone": "UTC", "consent": True}, format="json")
+        other = other_client.post(
+            URL, {"timezone": "UTC", "consent": True}, format="json"
+        )
+
+    assert first.status_code == 202
+    assert other.status_code == 202
+
+
+@override_settings(NVIDIA_API_KEY="test-only-not-a-real-key")
+def test_failed_enqueue_does_not_leave_the_account_blocked() -> None:
+    from redis.exceptions import RedisError
+
+    client, _ = pro_client_with_hrv()
+    with patch(
+        "apps.metrics.ai_insights_views.generate_weekly_review_task.delay",
+        side_effect=RedisError("broker down"),
+    ):
+        failed = client.post(URL, {"timezone": "UTC", "consent": True}, format="json")
+    with patch("apps.metrics.ai_insights_views.generate_weekly_review_task.delay"):
+        retried = client.post(URL, {"timezone": "UTC", "consent": True}, format="json")
+
+    assert failed.status_code == 503
+    assert retried.status_code == 202
 
 
 def test_snapshot_uses_real_owned_completed_local_days() -> None:
@@ -746,14 +803,7 @@ def test_selected_model_is_validated_and_passed_unchanged_to_the_job() -> None:
         )
 
 
-@pytest.mark.parametrize(
-    "model",
-    [
-        "nvidia/nemotron-3.5-super-vl-120b-a12b",
-        "deepseek-ai/deepseek-v4.1-flash",
-        "z-ai/glm-5.3-flash",
-    ],
-)
+@pytest.mark.parametrize("model", [FAST_MODEL, THOROUGH_MODEL])
 @override_settings(NVIDIA_API_KEY="test-only-not-a-real-key")
 def test_selected_model_reaches_provider_and_result_metadata(model: str) -> None:
     from django.utils import timezone
@@ -780,8 +830,7 @@ def test_selected_model_reaches_provider_and_result_metadata(model: str) -> None
         assert result.data["result"]["model"] == model
         body = json.loads(provider.call_args.args[0].data)
         assert body["model"] == model
-        if model.startswith("nvidia/"):
-            assert body["chat_template_kwargs"] == {"enable_thinking": False}
+        assert ("chat_template_kwargs" in body) is (model == FAST_MODEL)
 
 
 @override_settings(NVIDIA_API_KEY="test-only-not-a-real-key")
@@ -880,30 +929,139 @@ def test_saved_reviews_are_owner_scoped_exported_and_deleted_with_account() -> N
     assert not WeeklyAiReview.objects.filter(pk=identifier).exists()
 
 
+def provider_reply(content: str) -> MagicMock:
+    response = MagicMock()
+    response.__enter__.return_value.read.return_value = json.dumps(
+        {"choices": [{"message": {"content": content}}]}
+    ).encode()
+    return response
+
+
+V3_SNAPSHOT = {
+    "prompt_version": "weekly-v3",
+    "evidence": {
+        "steps": {"current": {"observed_days": 5}, "previous": {"observed_days": 7}},
+        "diet": {"current": {"logged_days": 0}, "previous": {"logged_days": 0}},
+    },
+}
+STEPS_SUGGESTION = {"text": "Keep the usual walks.", "evidence_keys": ["steps"]}
+
+
+@override_settings(NVIDIA_INSIGHTS_MODEL=FAST_MODEL)
+def test_review_offers_the_tested_fast_and_thorough_models() -> None:
+    from apps.metrics.ai_insights import available_review_models
+
+    assert available_review_models() == [
+        {"id": FAST_MODEL, "label": "Nemotron 3.5 Super VL (fast)"},
+        {"id": THOROUGH_MODEL, "label": "Nemotron 3 Nano Omni (thorough, ~1 min)"},
+    ]
+
+
 @pytest.mark.parametrize(
-    "model,effort",
-    [("z-ai/glm-5.3-flash", "low"), ("deepseek-ai/deepseek-v4.1-flash", 1)],
+    "retired",
+    [
+        "deepseek-ai/deepseek-v4.1-flash",
+        "nvidia/nemotron-3-super-120b-a12b",
+        "z-ai/glm-5.3-flash",
+    ],
 )
-def test_reasoning_models_use_their_documented_low_effort_settings(
-    model: str, effort: str | int
+@override_settings(NVIDIA_INSIGHTS_MODEL=FAST_MODEL)
+def test_retired_models_are_rejected_before_any_provider_call(retired: str) -> None:
+    from apps.metrics.ai_insights import WeeklyReviewFailed, generate_weekly_review
+
+    with patch("apps.metrics.ai_insights.urlopen") as provider:
+        with pytest.raises(WeeklyReviewFailed, match="supported NVIDIA model"):
+            generate_weekly_review(V3_SNAPSHOT, api_key="nvapi-test", model=retired)
+    provider.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "model,thinking_off,timeout",
+    [(FAST_MODEL, True, 90), (THOROUGH_MODEL, False, 150)],
+)
+def test_each_model_uses_its_benchmarked_request_settings(
+    model: str, thinking_off: bool, timeout: int
 ) -> None:
     from apps.metrics.ai_insights import generate_weekly_review
 
-    report = {
-        "observations": [{"text": "Recorded data.", "evidence_keys": ["hrv"]}],
-        "suggestion": "Compare routines.",
-    }
-    response = MagicMock()
-    response.__enter__.return_value.read.return_value = json.dumps(
-        {"choices": [{"message": {"content": json.dumps(report)}}]}
-    ).encode()
-    with patch("apps.metrics.ai_insights.urlopen", return_value=response) as provider:
-        generate_weekly_review(
-            {"evidence": {"hrv": {"current": {"observed_days": 1}}}},
-            api_key="nvapi-test-personal",
-            model=model,
+    reply = provider_reply(json.dumps({"suggestions": [STEPS_SUGGESTION]}))
+    with patch("apps.metrics.ai_insights.urlopen", return_value=reply) as provider:
+        generate_weekly_review(V3_SNAPSHOT, api_key="nvapi-test", model=model)
+    body = json.loads(provider.call_args.args[0].data)
+    assert body["model"] == model
+    assert ("chat_template_kwargs" in body) is thinking_off
+    # Without a budget the reasoning model sometimes thinks until max_tokens
+    # and returns no answer at all.
+    assert body.get("reasoning_budget") == (None if thinking_off else 3000)
+    assert body["max_tokens"] == 8000
+    assert provider.call_args.kwargs["timeout"] == timeout
+
+
+def test_timeout_message_names_the_model_timeout() -> None:
+    from apps.metrics.ai_insights import WeeklyReviewFailed, generate_weekly_review
+
+    with patch("apps.metrics.ai_insights.urlopen", side_effect=TimeoutError):
+        with pytest.raises(WeeklyReviewFailed, match=r"\(150 seconds\)"):
+            generate_weekly_review(
+                V3_SNAPSHOT, api_key="nvapi-test", model=THOROUGH_MODEL
+            )
+
+
+def test_worker_time_limit_outlasts_the_slowest_model() -> None:
+    from apps.metrics.ai_insights import SUPPORTED_MODELS
+    from apps.metrics.tasks import generate_weekly_review_task
+
+    slowest = max(model.timeout_seconds for model in SUPPORTED_MODELS.values())
+    # Leave time to save the result after the provider answers at the limit.
+    assert generate_weekly_review_task.soft_time_limit >= slowest + 15
+    assert generate_weekly_review_task.time_limit > (
+        generate_weekly_review_task.soft_time_limit
+    )
+
+
+@pytest.mark.parametrize(
+    "wrap",
+    [
+        pytest.param(lambda review: review + "}", id="stray-closing-brace"),
+        pytest.param(
+            lambda review: review + '\n{"suggestions": []}', id="second-object"
+        ),
+        pytest.param(lambda review: "```\n" + review + "\n```", id="plain-fence"),
+        pytest.param(lambda review: "```json\n" + review + "\n```", id="json-fence"),
+        pytest.param(lambda review: "Here is the review:\n" + review, id="preamble"),
+    ],
+)
+def test_review_reads_the_first_complete_json_object(wrap) -> None:
+    from apps.metrics.ai_insights import generate_weekly_review
+
+    review = {"suggestions": [STEPS_SUGGESTION]}
+    reply = provider_reply(wrap(json.dumps(review)))
+    with patch("apps.metrics.ai_insights.urlopen", return_value=reply):
+        assert (
+            generate_weekly_review(V3_SNAPSHOT, api_key="nvapi-test", model=FAST_MODEL)
+            == review
         )
-    assert json.loads(provider.call_args.args[0].data)["reasoning_effort"] == effort
+
+
+def test_review_keeps_supported_suggestions_and_drops_unsupported_ones(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import logging
+
+    from apps.metrics.ai_insights import validate_review
+
+    caplog.set_level(logging.INFO, logger="apps.metrics.ai_insights")
+    review = {
+        "suggestions": [
+            STEPS_SUGGESTION,
+            {"text": "Start a food log.", "evidence_keys": ["diet"]},
+            {"text": "Invented.", "evidence_keys": ["invented"]},
+            {"text": " ", "evidence_keys": ["steps"]},
+        ]
+    }
+    assert validate_review(review, V3_SNAPSHOT) == {"suggestions": [STEPS_SUGGESTION]}
+    assert "dropped 3 unsupported suggestion" in caplog.text
+    assert "food log" not in caplog.text
 
 
 def test_suggestions_only_review_rejects_recaps_and_requires_real_evidence() -> None:
@@ -1089,3 +1247,50 @@ def test_timeframe_roundtrip_and_history_are_scoped_to_selected_period(
         ).status_code
         == 400
     )
+
+
+def test_latest_record_date_tells_users_where_their_data_ends() -> None:
+    from apps.metrics.ai_insights import latest_record_on
+    from apps.recovery.models import RecoveryEntry, RecoveryTool
+    from apps.workouts.models import Workout
+
+    now = datetime(2026, 12, 24, 12, tzinfo=UTC)
+    zone = ZoneInfo("Europe/Berlin")
+    _, user = pro_client()
+    _, other = pro_client("latest-other@example.com")
+
+    def latest() -> date | None:
+        return latest_record_on(user=user, zone=zone, now=now)
+
+    assert latest() is None
+    hrv = MetricDefinition.objects.get(user=None, slug="hrv")
+    # 23:30 UTC on 27 Oct is already 28 Oct in Berlin.
+    MetricEntry.objects.create(
+        user=user,
+        metric_definition=hrv,
+        value=44,
+        recorded_at=datetime(2026, 10, 27, 23, 30, tzinfo=UTC),
+    )
+    assert latest() == date(2026, 10, 28)
+
+    # Future, foreign and unfinished-without-sets records never count.
+    MetricEntry.objects.create(
+        user=user,
+        metric_definition=hrv,
+        value=45,
+        recorded_at=datetime(2026, 12, 25, 9, tzinfo=UTC),
+    )
+    MetricEntry.objects.create(
+        user=other,
+        metric_definition=hrv,
+        value=46,
+        recorded_at=datetime(2026, 12, 20, 9, tzinfo=UTC),
+    )
+    Workout.objects.create(user=user, performed_on="2026-11-30", is_finished=False)
+    assert latest() == date(2026, 10, 28)
+
+    Workout.objects.create(user=user, performed_on="2026-11-05", is_finished=True)
+    assert latest() == date(2026, 11, 5)
+    massage = RecoveryTool.objects.get(slug="massage", user=None)
+    RecoveryEntry.objects.create(user=user, tool=massage, performed_on="2026-12-24")
+    assert latest() == date(2026, 12, 24)

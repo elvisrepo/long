@@ -1,7 +1,8 @@
 from django.conf import settings
 from django.core.management import call_command
 from rest_framework import status
-from rest_framework.decorators import api_view
+from rest_framework.decorators import api_view, permission_classes
+from rest_framework.permissions import AllowAny
 from rest_framework.request import Request
 from rest_framework.response import Response
 
@@ -13,6 +14,8 @@ from apps.subscriptions.models import SubscriptionPlan, SubscriptionPrice
 
 
 @api_view(["POST"])
+# Playwright resets before any account exists; only E2E settings mount this.
+@permission_classes([AllowAny])
 def reset_e2e_database_view(request: Request) -> Response:
     if not getattr(settings, "ENABLE_E2E_TESTING_API", False):
         return Response(status=status.HTTP_404_NOT_FOUND)

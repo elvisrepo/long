@@ -10,6 +10,7 @@ import { WorkoutTiming } from "./workout-timing";
 import { WorkoutGroups } from "./workout-groups";
 import { RemoveWorkoutExercise } from "./remove-workout-exercise";
 import { WorkoutOrderControls } from "./workout-order-controls";
+import { useDragReorder } from "./use-drag-reorder";
 import { ExerciseTrainingHistory } from "./exercise-training-history";
 import {
   setLabel,
@@ -22,7 +23,7 @@ import {
 function TrainingIcon({
   kind,
 }: {
-  kind: "list" | "timer" | "stats" | "notes" | "comment";
+  kind: "list" | "timer" | "stats" | "notes" | "comment" | "move";
 }) {
   const paths = {
     list: "M4 6h16M4 12h16M4 18h16",
@@ -31,6 +32,7 @@ function TrainingIcon({
       "M8 3h8v6a4 4 0 0 1-8 0V3ZM8 5H4v2a4 4 0 0 0 4 4M16 5h4v2a4 4 0 0 1-4 4M12 13v6M8 21h8",
     notes: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M12 11v6M12 7v1",
     comment: "M4 4h16v12H9l-5 4V4ZM8 8h8M8 12h6",
+    move: "M12 4v16M8 8l4-4 4 4M8 16l4 4 4-4",
   };
   return (
     <svg
@@ -83,7 +85,6 @@ export function WorkoutTraining({
   const [calculator, setCalculator] = useState<CalculatorKind | null>(null);
   const edgeSwipe = useRef<{ x: number; y: number } | null>(null);
   const [tab, setTab] = useState<"track" | "history" | "graph">("track");
-  const [managingSets, setManagingSets] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [dialog, setDialog] = useState<
     | "notes"
@@ -100,6 +101,13 @@ export function WorkoutTraining({
   const [cleared, setCleared] = useState(false);
   const [draft, setDraft] = useState<api.WorkoutSet | null>(null);
   const form = useRef<HTMLFormElement>(null);
+  const { attachList: attachSetList, ...sortSets } = useDragReorder({
+    ids: item?.sets.map((s) => s.id) ?? [],
+    idAttribute: "set-id",
+    disabled: busy || workout.is_finished,
+    run,
+    save: (next, expected) => api.reorderWorkoutSets(itemId, next, expected),
+  });
   const options = useRef<HTMLDetailsElement>(null);
   const history = useQuery({
     queryKey: [
@@ -144,6 +152,9 @@ export function WorkoutTraining({
       });
   };
   const disabled = busy || workout.is_finished;
+  const orderedSets = sortSets.order.map(
+    (id) => item.sets.find((set) => set.id === id)!,
+  );
   const source = editing || draft || (cleared ? undefined : item.sets.at(-1));
   const previous = history.data?.results
     .filter((w) => w.id !== workout.id)
@@ -509,13 +520,6 @@ export function WorkoutTraining({
                 }
               />
             </details>{" "}
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => setManagingSets(!managingSets)}
-            >
-              {managingSets ? "Done managing sets" : "Manage sets"}
-            </button>{" "}
           </div>
         </details>
       </header>
@@ -760,9 +764,14 @@ export function WorkoutTraining({
                   </small>
                 </div>
                 <p className="workout-note workout-set-legend">
-                  Tap values to edit · Check to complete · Unchecked sets are
-                  planned
+                  Tap values to edit · Hold values or drag ↕ to reorder · Check
+                  to complete · Unchecked sets are planned
                 </p>
+                {sortSets.error && (
+                  <p role="alert" className="workout-error">
+                    {sortSets.error}
+                  </p>
+                )}
                 {item.sets.length > 0 && (
                   <div
                     className={`workout-set-columns${item.tracking_type === "strength" ? " is-strength" : ""}`}
@@ -776,93 +785,127 @@ export function WorkoutTraining({
                     </span>
                     {item.tracking_type === "strength" && <span>Reps</span>}
                     <span>Done</span>
+                    <span>Order</span>
                   </div>
                 )}
-                {item.sets.length ? (
-                  item.sets.map((s, n) => (
-                    <div className="workout-set-row" key={s.id}>
-                      <button
-                        className={`workout-set-comment-button${s.comment ? " has-comment" : ""}`}
-                        aria-label={`Comment set ${n + 1}`}
-                        title={s.comment || "Add set comment"}
-                        disabled={busy}
-                        onClick={() => {
-                          setCommentId(s.id);
-                          setCommentError("");
-                          setDialog("set-comment");
-                        }}
-                      >
-                        <TrainingIcon kind="comment" />
-                      </button>
-                      <strong>{n + 1}</strong>
-                      <button
-                        className="workout-set-edit"
-                        disabled={disabled}
-                        aria-label={`Edit set ${n + 1}`}
-                        onClick={() => {
-                          setEditingId(s.id);
-                          requestAnimationFrame(() =>
-                            form.current?.scrollIntoView?.({
-                              block: "center",
-                              behavior: "smooth",
-                            }),
-                          );
-                        }}
-                      >
-                        <span className="workout-set-values">
-                          {item.tracking_type === "strength" ? (
-                            <span className="workout-strength-values">
-                              <span>
-                                <strong>
-                                  {s.weight == null ? "—" : Number(s.weight)}
-                                </strong>{" "}
-                                <small>{item.weight_unit}</small>
-                              </span>
-                              <span>
-                                <b>{s.reps ?? "—"}</b> <small>reps</small>
-                              </span>
+                <div className="workout-set-rows" ref={attachSetList}>
+                  {item.sets.length ? (
+                    orderedSets.map((s, n) => {
+                      return (
+                        <div
+                          className={`workout-set-row${sortSets.rowClass(s.id)}`}
+                          key={s.id}
+                          data-set-id={s.id}
+                          style={sortSets.rowStyle(s.id)}
+                        >
+                          <button
+                            className={`workout-set-comment-button${s.comment ? " has-comment" : ""}`}
+                            aria-label={`Comment set ${n + 1}`}
+                            title={s.comment || "Add set comment"}
+                            disabled={busy}
+                            onClick={() => {
+                              setCommentId(s.id);
+                              setCommentError("");
+                              setDialog("set-comment");
+                            }}
+                          >
+                            <TrainingIcon kind="comment" />
+                          </button>
+                          <strong>{n + 1}</strong>
+                          <button
+                            className="workout-set-edit"
+                            disabled={disabled}
+                            aria-label={`Edit set ${n + 1}`}
+                            onPointerDown={(event) =>
+                              sortSets.beginHold(event, s.id)
+                            }
+                            onPointerMove={sortSets.trackPointer}
+                            onPointerUp={() => {
+                              sortSets.cancelHold();
+                              if (sortSets.dragging()) sortSets.drop();
+                            }}
+                            onPointerCancel={sortSets.pointerLost}
+                            onPointerLeave={() => {
+                              if (!sortSets.dragging()) sortSets.cancelHold();
+                            }}
+                            onContextMenu={(event) => event.preventDefault()}
+                            onClick={() => {
+                              if (sortSets.consumeHeldClick(s.id)) return;
+                              setEditingId(s.id);
+                              requestAnimationFrame(() =>
+                                form.current?.scrollIntoView?.({
+                                  block: "center",
+                                  behavior: "smooth",
+                                }),
+                              );
+                            }}
+                          >
+                            <span className="workout-set-values">
+                              {item.tracking_type === "strength" ? (
+                                <span className="workout-strength-values">
+                                  <span>
+                                    <strong>
+                                      {s.weight == null
+                                        ? "—"
+                                        : Number(s.weight)}
+                                    </strong>{" "}
+                                    <small>{item.weight_unit}</small>
+                                  </span>
+                                  <span>
+                                    <b>{s.reps ?? "—"}</b> <small>reps</small>
+                                  </span>
+                                </span>
+                              ) : (
+                                <span>{setLabel(item, s)}</span>
+                              )}
+                              {s.comment && (
+                                <small className="visually-hidden">
+                                  {s.comment}
+                                </small>
+                              )}
                             </span>
-                          ) : (
-                            <span>{setLabel(item, s)}</span>
-                          )}
-                          {s.comment && (
-                            <small className="visually-hidden">
-                              {s.comment}
-                            </small>
-                          )}
-                        </span>
-                      </button>
-                      <input
-                        type="checkbox"
-                        aria-label={`Set ${n + 1} completed`}
-                        checked={s.is_completed}
-                        disabled={disabled}
-                        onChange={(e) => {
-                          const completed = e.target.checked;
-                          run(async () => {
-                            await api.saveWorkoutSet(item.id, s.id, {
-                              is_completed: completed,
-                            });
-                            if (completed) advance();
-                          });
-                        }}
-                      />
-                      {managingSets && (
-                        <WorkoutOrderControls
-                          kind="sets"
-                          id={s.id}
-                          label={`set ${n + 1}`}
-                          index={n}
-                          count={item.sets.length}
-                          disabled={disabled}
-                          run={run}
-                        />
-                      )}
-                    </div>
-                  ))
-                ) : (
-                  <p>No sets yet. Record the first when you're ready.</p>
-                )}
+                          </button>
+                          <input
+                            type="checkbox"
+                            aria-label={`Set ${n + 1} completed`}
+                            checked={s.is_completed}
+                            disabled={disabled}
+                            onChange={(e) => {
+                              const completed = e.target.checked;
+                              run(async () => {
+                                await api.saveWorkoutSet(item.id, s.id, {
+                                  is_completed: completed,
+                                });
+                                if (completed) advance();
+                              });
+                            }}
+                          />
+                          <button
+                            type="button"
+                            className="workout-drag-handle workout-set-drag-handle"
+                            aria-label={`Reorder set ${n + 1}`}
+                            title="Drag to reorder, or use arrow keys"
+                            disabled={disabled || sortSets.pending}
+                            onPointerDown={(event) =>
+                              sortSets.startDrag(event, s.id)
+                            }
+                            onPointerMove={sortSets.moveDrag}
+                            onPointerUp={sortSets.drop}
+                            onPointerCancel={sortSets.pointerLost}
+                            onLostPointerCapture={sortSets.pointerLost}
+                            onKeyDown={(event) =>
+                              sortSets.moveByKey(event, s.id)
+                            }
+                          >
+                            <TrainingIcon kind="move" />
+                          </button>
+                        </div>
+                      );
+                    })
+                  ) : (
+                    <p>No sets yet. Record the first when you're ready.</p>
+                  )}
+                </div>
               </div>
             </>
           ) : tab === "graph" ? (

@@ -102,6 +102,8 @@ export function getAiPreview(
     available: boolean;
     model?: string;
     models?: { id: string; label: string }[];
+    /** Newest local date with any record a review could use, up to today. */
+    latest_record_on?: string | null;
     latest_review?: AiReviewResult | null;
     review_history?: SavedReviewSummary[];
     snapshot: InsightSnapshot;

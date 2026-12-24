@@ -1,5 +1,22 @@
 ## 6. Testing
 
+- Client IP behind CloudFront (2026-12-24): `tests/test_client_ip_throttling.py`
+  models the viewer/CloudFront/Nginx `X-Forwarded-For` chain. Spoofed leading
+  entries and changing edge IPs share one viewer's per-IP limit; different viewers
+  keep separate limits. With `NUM_PROXIES` unset the same requests returned
+  `[202, 202, 202, 202]` (bypass reproduced); `test_prod_settings.py` pins
+  `NUM_PROXIES == 2` alongside the deny-by-default permission class.
+- Review hardening (2026-12-24): `tests/test_api_permission_defaults.py` proves an
+  unannotated `APIView` returns 401 and that only allowlisted API routes are public.
+  AI tests cover one pending job per account (409), other accounts unaffected,
+  sequential reviews after completion, and slot release after a failed enqueue.
+  The strict static CSP was checked by serving the production build with the policy
+  enforced plus `report-uri` and running the 96 API-mocked Playwright layout and
+  workout checks: all passed, and every report came from test-injected styles
+  (`addStyleTag`, an `innerHTML` contrast fixture), none from the app. Backend tests
+  need `DATABASE_URL` pointing at a reachable PostgreSQL: on the host the developer
+  `.env` points at Docker host `db`, so run inside Compose or override the variable.
+
 - Vite development module race (2026-10-23): a running dev server cached an empty
   transform of workout-calendar.tsx during a truncate/write save, while the source
   and a fresh query URL correctly exported WorkoutCalendar. The ignored
@@ -2585,3 +2602,38 @@ the capture guard observed no account mutations or runtime errors. The README
 identifies the local captures and supplied AI capture separately. Raw capture
 metadata stays under ignored `playground/`; the temporary authenticated browser
 state is removed after capture. Do not store credentials in capture scripts.
+
+### AI review models and validation — 2026-12-24
+
+`test_ai_insights.py` covers the two-model allowlist and labels, retired model IDs
+rejected before any provider call, per-model request settings (fast: thinking off;
+thorough: `reasoning_budget` 3000) and timeouts (90/150 s), a timeout message naming
+the model's limit, the Celery soft limit exceeding the slowest model by 15 s,
+first-JSON-object parsing (stray brace, second object, plain/json fences, preamble)
+and dropping unsupported suggestions while keeping supported ones. Unit tests mock
+`urlopen`; live model checks are manual benchmarks with synthetic data recorded in
+`50-ai-review-models.md`. A full-stack local check (API → Redis → Celery → NVIDIA
+with the server default key) returned ready reviews from both models (6 s / 44 s).
+`latest_record_on` tests cover the Berlin local-date boundary and ignore future,
+foreign and unfinished-without-sets records; `emptyPeriodMessage` covers no
+records, records ending before the period, and today-only records.
+
+### Set drag ordering — 2026-12-24
+
+Backend `test_workout_ordering.py` covers the atomic set reorder: preserved set
+fields, stale `expected_order` 409 without writes, incomplete/duplicate/foreign IDs
+400, unauthenticated 401, foreign occurrence 404 and finished workout 400. The
+removed per-set move tests went with the endpoint.
+
+`workout-screen.test.tsx` covers keyboard, handle drag, hold-to-lift without
+opening the editor, a touch hold that survives the browser's `pointercancel`,
+an uncancelable touchmove that drops the lift, rejected-save rollback and
+disabled handles on finished workouts. The fixture Playwright journey reorders
+sets by mouse handle, press-and-hold and keyboard at 390/1440px, and at 390px
+dispatches real CDP touch input: a quick swipe still scrolls the page, and a
+500 ms hold then drag reorders while the scroll position stays fixed.
+
+Chrome marks a whole touch sequence uncancelable when it starts during a fling,
+so touch tests must let a previous flick come to rest before holding. Set-entry
+loops wait for each saved row (`recordSets`) because the entry form's post-save
+reset can overwrite the next weight under parallel load.

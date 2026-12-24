@@ -603,6 +603,7 @@ it("explains empty data and keeps generation disabled after consent", async () =
   vi.mocked(getPersonalAiKey).mockResolvedValue({ has_personal_key: false });
   vi.mocked(getAiPreview).mockResolvedValue({
     available: true,
+    latest_record_on: "2026-08-28",
     snapshot: {
       ...snapshot,
       evidence: {
@@ -615,9 +616,7 @@ it("explains empty data and keeps generation disabled after consent", async () =
   });
   renderRoute("/analytics/ai");
   expect(
-    await screen.findByText(
-      "No tracker data in the selected completed period yet.",
-    ),
+    await screen.findByText(/Your latest records are from 28 Aug 2026\./),
   ).toBeVisible();
   fireEvent.click(screen.getByRole("checkbox"));
   expect(

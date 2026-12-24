@@ -189,9 +189,13 @@ MEDIA_ROOT = BASE_DIR / "media"
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
-REST_FRAMEWORK = {
+REST_FRAMEWORK: dict[str, object] = {
       "DEFAULT_AUTHENTICATION_CLASSES": (
           "rest_framework_simplejwt.authentication.JWTAuthentication",
+      ),
+      # Deny by default: public endpoints must opt in with AllowAny explicitly.
+      "DEFAULT_PERMISSION_CLASSES": (
+          "rest_framework.permissions.IsAuthenticated",
       ),
   }
 

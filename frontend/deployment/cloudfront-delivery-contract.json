@@ -149,5 +149,23 @@
       },
       "upload_cache_control": "no-cache,no-store,must-revalidate"
     }
+  },
+  "static_response_headers_policy": {
+    "type": "custom",
+    "applied_to_staging": false,
+    "associated_behaviors": ["immutable_assets", "application_shell"],
+    "content_security_policy": {
+      "value": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
+      "override": true
+    },
+    "strict_transport_security": {
+      "max_age_seconds": 300,
+      "include_subdomains": false,
+      "preload": false,
+      "override": true
+    },
+    "frame_options": { "value": "DENY", "override": true },
+    "content_type_options": { "nosniff": true, "override": true },
+    "referrer_policy": { "value": "same-origin", "override": true }
   }
 }

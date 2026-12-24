@@ -1,5 +1,17 @@
 ### 1.7 API Design
 
+- Secure-by-default API and AI in-flight limit (2026-12-24): DRF now defaults to
+  `IsAuthenticated`; public endpoints opt in explicitly with `AllowAny`. The public
+  set is exactly the auth register/login/refresh/logout/csrf/password-reset routes,
+  `GET /api/v1/subscriptions/plans/` and the Stripe webhook (plus the E2E-only
+  reset route). `GET /api/auth/me/` keeps its anonymous 401 response through the
+  default. POST `/api/v1/metrics/analytics/ai-weekly/` now returns `409` with
+  "A review is already being generated. Wait for it to finish, then try again."
+  while the same account has a pending job. The slot is claimed atomically, freed
+  when the worker finishes (ready or failed) or enqueueing fails, and expires with
+  the one-hour job window. There are still no daily caps or cooldowns; sequential
+  reviews work as before and other accounts are unaffected.
+
 - Staging release correction (2026-10-18): POST captures the exact consented
   snapshot in the encrypted pending-job cache; the worker reuses it rather than
   rebuilding at execution time. Queue messages still contain identifiers only.
@@ -49,7 +61,7 @@
   last 30 completed local dates, each compared with the preceding equal period.
   Browser supplies an IANA timezone; today is excluded.
 - JWT + Pro `analytics_enabled`: GET `/api/v1/metrics/analytics/ai-weekly/`
-  (`timezone`, default UTC; `timeframe=day|week|month`, default `week`) returns `{available,model,models:[{id,label}],snapshot,latest_review,review_history}` without calling an LLM.
+  (`timezone`, default UTC; `timeframe=day|week|month`, default `week`) returns `{available,model,models:[{id,label}],latest_record_on,snapshot,latest_review,review_history}` without calling an LLM.
   Snapshot includes timeframe/days/period/previous_period/timezone/prompt_version and evidence
   keyed by system metric or tracker. Each metric has label/unit/daily_method,
   current/previous `{observed_days,daily_average}`, absolute mean change, and 2, 14 or 60
@@ -72,9 +84,14 @@
   with explicit dated minima/maxima; a single observation has no change.
 - POST same path accepts `{timezone,consent:true,model?,timeframe?}`. Optional model must match
   the server allowlist (or trusted configured default); invalid values reject before
-  queue. Options: `nvidia/nemotron-3.5-super-vl-120b-a12b`,
-  `deepseek-ai/deepseek-v4.1-flash`, `z-ai/glm-5.3-flash`, and the existing
-  `nvidia/nemotron-3-super-120b-a12b`. Omitted model preserves the backend default.
+  queue. `latest_record_on` (added 2026-12-24) is the newest local date, up to
+  today, with any record the snapshot could use (default metrics, finished
+  workouts/completed sets, diet, recovery, stretching; owner-scoped), or null; the
+  UI uses it to explain an empty period instead of a generic message.
+  Options (2026-12-24): `nvidia/nemotron-3.5-super-vl-120b-a12b` (fast,
+  default) and `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning` (thorough, ~1 min);
+  retired DeepSeek V4.1 Flash, GLM 5.3 Flash and Nemotron 3 Super IDs return 400.
+  See `50-ai-review-models.md`. Omitted model preserves the backend default.
   UI selection lasts for the mounted page, is disabled during generation, and does
   not change a previous report's model label. Requires current data
   and a configured key. Timeframe uses the same allowlist/default as GET. Returns 202 `{job_id,status:"pending"}`; Celery receives
@@ -403,7 +420,7 @@ display. Both colour and mode are included in account export.
 | PATCH/DELETE | `/api/v1/workouts/sets/{uuid}/` | Partial set edit validated against combined values, or DELETE `204` |
 | POST | `/api/v1/workouts/sets/bulk/` | Atomic history update/delete of 1–100 sets with expected snapshots; `{affected_count}` `200` |
 | POST | `/api/v1/workouts/session-exercises/{uuid}/move/` | `{direction: "up" \| "down"}` moves one occurrence adjacent in its workout; complete Workout `200` |
-| POST | `/api/v1/workouts/sets/{uuid}/move/` | Same input; moves one set adjacent within its occurrence; complete Workout `200` |
+| POST | `/api/v1/workouts/session-exercises/{uuid}/sets/reorder/` | `{set_ids: UUID[], expected_order: UUID[]}`; unique complete set list of an owned, open occurrence; complete Workout `200`, stale order `409`, incomplete/duplicate/foreign IDs or finished workout `400`, foreign occurrence `404`; no partial writes. Replaced the per-set `sets/{uuid}/move/` on 2026-12-24 |
 
 Bulk history correction accepts `{action: "update" | "delete", sets:
 [{id, expected}], changes?}`. IDs are unique set UUIDs; `expected` is the complete

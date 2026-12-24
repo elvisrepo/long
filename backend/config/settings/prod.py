@@ -7,7 +7,11 @@ from urllib.parse import urlparse
 from django.core.exceptions import ImproperlyConfigured
 
 from .base import *  # noqa: F403
-from .base import CACHES as BASE_CACHES, REDIS_URL as BASE_REDIS_URL
+from .base import (
+    CACHES as BASE_CACHES,
+    REDIS_URL as BASE_REDIS_URL,
+    REST_FRAMEWORK as BASE_REST_FRAMEWORK,
+)
 from .production_environment import REQUIRED_ENVIRONMENT_VARIABLES
 
 
@@ -24,6 +28,12 @@ CACHES = {
     },
 }
 
+
+# Per-IP throttles must ignore caller-supplied X-Forwarded-For entries. CloudFront
+# appends the viewer IP and host Nginx ($proxy_add_x_forwarded_for) appends the
+# edge IP, so the viewer is second from the right. Revisit if the proxy chain
+# changes (for example, a direct ALB path for mobile clients).
+REST_FRAMEWORK = {**BASE_REST_FRAMEWORK, "NUM_PROXIES": 2}
 
 # The ALB terminates TLS before forwarding requests to Django. The application
 # host must therefore accept web traffic only from that trusted proxy.

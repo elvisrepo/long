@@ -6,7 +6,7 @@ from .category_views import CategoryOrderView
 from . import views
 from . import routine_views
 from .goal_views import ExerciseGoalsView, ExerciseGoalDetailView
-from .ordering_views import MoveExerciseView, MoveSetView
+from .ordering_views import MoveExerciseView, SetOrderView
 from .bulk_views import BulkSetsView
 from .exercise_actions import ExerciseActionsView
 from .routine_preview import RoutinePreviewView
@@ -53,7 +53,11 @@ urlpatterns = [
         RoutinePreviewView.as_view(),
         name="workout-routine-preview",
     ),
-    path("sets/<uuid:set_id>/move/", MoveSetView.as_view(), name="workout-set-move"),
+    path(
+        "session-exercises/<uuid:item_id>/sets/reorder/",
+        SetOrderView.as_view(),
+        name="workout-set-order",
+    ),
     path(
         "session-exercises/<uuid:item_id>/move/",
         MoveExerciseView.as_view(),
