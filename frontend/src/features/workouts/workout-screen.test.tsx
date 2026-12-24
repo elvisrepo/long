@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -383,38 +384,19 @@ it("moves a Home exercise and reloads the server-confirmed order", async () => {
   ).toBeDisabled();
   expect(api.createWorkout).not.toHaveBeenCalled();
 });
-it("reorders training sets and sidebar exercises without changing the selected occurrence", async () => {
-  const first: api.WorkoutSet = {
-    id: "s1",
-    weight: "70.000",
-    reps: 5,
-    distance: null,
-    duration_seconds: null,
-    comment: "Keep me",
-    is_completed: true,
-    display_order: 10,
-  };
-  const second = {
-    ...first,
-    id: "s2",
-    weight: "80.000",
-    comment: "",
-    display_order: 20,
-  };
-  const selected = { ...item, sets: [first, second] };
-  const row = { ...item, id: "row", exercise_name: "Row", display_order: 20 };
-  let current = { ...workout, exercises: [selected, row] };
-  vi.mocked(api.getWorkout).mockImplementation(async () => current);
-  vi.mocked(api.moveWorkoutItem).mockImplementation(async (kind) => {
-    current =
-      kind === "sets"
-        ? {
-            ...workout,
-            exercises: [{ ...selected, sets: [second, first] }, row],
-          }
-        : { ...current, exercises: [...current.exercises].reverse() };
-    return current;
-  });
+const trainingSets: api.WorkoutSet[] = [70, 80, 90].map((weight, index) => ({
+  id: `s${index + 1}`,
+  weight: `${weight}.000`,
+  reps: 5,
+  distance: null,
+  duration_seconds: null,
+  comment: index === 0 ? "Keep me" : "",
+  is_completed: index === 0,
+  display_order: (index + 1) * 10,
+}));
+
+async function openTrainingSets(trainingWorkout: () => api.Workout) {
+  vi.mocked(api.getWorkout).mockImplementation(async () => trainingWorkout());
   mount({
     view: "training",
     date: workout.performed_on,
@@ -427,21 +409,249 @@ it("reorders training sets and sidebar exercises without changing the selected o
       exact: true,
     }),
   );
-  await userEvent.click(
-    await screen.findByRole("button", { name: "Manage sets" }),
+  await screen.findByRole("button", { name: "Reorder set 1" });
+}
+
+function setValues() {
+  return Array.from(document.querySelectorAll(".workout-set-values")).map(
+    (values) => values.textContent,
   );
-  await userEvent.click(
-    await screen.findByRole("button", { name: "Move set 2 up" }),
+}
+
+class TestPointerEvent extends MouseEvent {
+  pointerId: number;
+  pointerType: string;
+  constructor(type: string, init: PointerEventInit = {}) {
+    super(type, init);
+    this.pointerId = init.pointerId ?? 1;
+    this.pointerType = init.pointerType ?? "mouse";
+  }
+}
+
+function stubSetRowBoxes() {
+  vi.stubGlobal("PointerEvent", TestPointerEvent);
+  document
+    .querySelectorAll<HTMLElement>("[data-set-id]")
+    .forEach((row, index) =>
+      vi.spyOn(row, "getBoundingClientRect").mockReturnValue({
+        top: index * 56,
+        height: 48,
+        bottom: index * 56 + 48,
+        left: 0,
+        right: 300,
+        width: 300,
+        x: 0,
+        y: index * 56,
+        toJSON: () => ({}),
+      }),
+    );
+}
+
+function savesSetOrder() {
+  let current: api.Workout = {
+    ...workout,
+    exercises: [{ ...item, sets: trainingSets }],
+  };
+  vi.mocked(api.reorderWorkoutSets).mockImplementation(async (_id, ids) => {
+    current = {
+      ...current,
+      exercises: [
+        {
+          ...item,
+          sets: ids.map((id) => trainingSets.find((set) => set.id === id)!),
+        },
+      ],
+    };
+    return current;
+  });
+  return () => current;
+}
+
+it("reorders training sets with a handle's arrow keys in one complete save", async () => {
+  await openTrainingSets(savesSetOrder());
+
+  screen.getByRole("button", { name: "Reorder set 3" }).focus();
+  await userEvent.keyboard("{ArrowUp}");
+
+  expect(api.reorderWorkoutSets).toHaveBeenCalledWith(
+    "i",
+    ["s1", "s3", "s2"],
+    ["s1", "s2", "s3"],
   );
-  expect(api.moveWorkoutItem).toHaveBeenCalledWith("sets", "s2", "up");
-  await waitFor(() =>
+  await waitFor(() => expect(setValues()[1]).toContain("90"));
+  expect(setValues()[0]).toContain("Keep me");
+  expect(
+    screen.queryByRole("button", { name: "Manage sets" }),
+  ).not.toBeInTheDocument();
+  expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(
+    exercise.name,
+  );
+  expect(api.saveWorkoutSet).not.toHaveBeenCalled();
+});
+
+it("drags a set by its handle and saves the dropped order", async () => {
+  await openTrainingSets(savesSetOrder());
+  try {
+    stubSetRowBoxes();
+    const handle = screen.getByRole("button", { name: "Reorder set 1" });
+
+    fireEvent.pointerDown(handle, { clientY: 20, button: 0, pointerId: 1 });
+    fireEvent.pointerMove(handle, { clientY: 150 });
+    expect(api.reorderWorkoutSets).not.toHaveBeenCalled();
+    fireEvent.pointerUp(handle);
+
+    await waitFor(() =>
+      expect(api.reorderWorkoutSets).toHaveBeenCalledWith(
+        "i",
+        ["s2", "s3", "s1"],
+        ["s1", "s2", "s3"],
+      ),
+    );
+    await waitFor(() => expect(setValues()[2]).toContain("70"));
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("holding a set's values lifts it for dragging without opening the editor", async () => {
+  await openTrainingSets(savesSetOrder());
+  vi.useFakeTimers();
+  try {
+    stubSetRowBoxes();
+    const values = screen.getByRole("button", { name: "Edit set 2" });
+
+    fireEvent.pointerDown(values, { clientY: 80, button: 0, pointerId: 1 });
+    act(() => vi.advanceTimersByTime(550));
+    expect(document.querySelector(".is-dragging")).toHaveAttribute(
+      "data-set-id",
+      "s2",
+    );
+    fireEvent.pointerUp(values);
+    fireEvent.click(values);
+
+    expect(api.reorderWorkoutSets).not.toHaveBeenCalled();
     expect(
-      screen.getByRole("button", { name: "Move set 1 up" }),
-    ).toBeDisabled(),
+      screen.queryByRole("button", { name: "Delete set" }),
+    ).not.toBeInTheDocument();
+  } finally {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("keeps a touch-held set dragging after the browser cancels its pointer", async () => {
+  await openTrainingSets(savesSetOrder());
+  vi.useFakeTimers();
+  try {
+    stubSetRowBoxes();
+    const values = screen.getByRole("button", { name: "Edit set 3" });
+    const list = document.querySelector<HTMLElement>(".workout-set-rows")!;
+    const touchAt = (clientY: number) => ({
+      touches: [{ clientY }],
+      cancelable: true,
+    });
+
+    fireEvent.pointerDown(values, {
+      clientY: 136,
+      button: 0,
+      pointerType: "touch",
+    });
+    act(() => vi.advanceTimersByTime(550));
+    // Chrome cancels a touch pointer when the press could become a pan.
+    fireEvent.pointerCancel(values, { pointerType: "touch" });
+    expect(document.querySelector(".is-dragging")).toHaveAttribute(
+      "data-set-id",
+      "s3",
+    );
+    expect(fireEvent.touchMove(list, touchAt(4))).toBe(false);
+    fireEvent.touchEnd(list, { touches: [] });
+  } finally {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+
+  await waitFor(() =>
+    expect(api.reorderWorkoutSets).toHaveBeenCalledWith(
+      "i",
+      ["s3", "s1", "s2"],
+      ["s1", "s2", "s3"],
+    ),
   );
-  const values = document.querySelectorAll(".workout-set-values");
-  expect(values[0]).toHaveTextContent("80");
-  expect(values[1]).toHaveTextContent("Keep me");
+});
+
+it("drops a touch-held set when the browser is already scrolling", async () => {
+  await openTrainingSets(savesSetOrder());
+  vi.useFakeTimers();
+  try {
+    stubSetRowBoxes();
+    const values = screen.getByRole("button", { name: "Edit set 3" });
+    const list = document.querySelector<HTMLElement>(".workout-set-rows")!;
+
+    fireEvent.pointerDown(values, {
+      clientY: 136,
+      button: 0,
+      pointerType: "touch",
+    });
+    act(() => vi.advanceTimersByTime(550));
+    // Chrome sends an uncancelable sequence when the touch began mid-fling.
+    fireEvent.touchMove(list, { touches: [{ clientY: 4 }], cancelable: false });
+    expect(document.querySelector(".is-dragging")).toBeNull();
+    fireEvent.touchEnd(list, { touches: [] });
+  } finally {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+  expect(setValues().map((value) => value?.match(/\d+/)?.[0])).toEqual([
+    "70",
+    "80",
+    "90",
+  ]);
+  expect(api.reorderWorkoutSets).not.toHaveBeenCalled();
+});
+
+it("keeps the saved set order when a reorder is rejected", async () => {
+  const current = {
+    ...workout,
+    exercises: [{ ...item, sets: trainingSets }],
+  };
+  vi.mocked(api.reorderWorkoutSets).mockRejectedValue(
+    new Error("Set order changed. Refresh before reordering."),
+  );
+  await openTrainingSets(() => current);
+
+  screen.getByRole("button", { name: "Reorder set 1" }).focus();
+  await userEvent.keyboard("{ArrowDown}");
+
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Set order changed. Refresh before reordering.",
+  );
+  expect(setValues().map((value) => value?.match(/\d+/)?.[0])).toEqual([
+    "70",
+    "80",
+    "90",
+  ]);
+});
+
+it("disables set reordering until a finished workout is reopened", async () => {
+  await openTrainingSets(() => ({
+    ...workout,
+    is_finished: true,
+    exercises: [{ ...item, sets: trainingSets }],
+  }));
+
+  for (const name of ["Reorder set 1", "Reorder set 2", "Reorder set 3"])
+    expect(screen.getByRole("button", { name })).toBeDisabled();
+});
+
+it("reorders sidebar exercises without changing the selected occurrence", async () => {
+  const selected = { ...item, sets: trainingSets };
+  const row = { ...item, id: "row", exercise_name: "Row", display_order: 20 };
+  let current = { ...workout, exercises: [selected, row] };
+  vi.mocked(api.moveWorkoutItem).mockImplementation(async () => {
+    current = { ...current, exercises: [...current.exercises].reverse() };
+    return current;
+  });
+  await openTrainingSets(() => current);
   await userEvent.click(screen.getByText("Manage workout", { exact: true }));
   await userEvent.click(
     screen.getByRole("button", { name: "Move exercise 2 (Row) up" }),
@@ -1192,43 +1402,6 @@ it("opens timing help from the Home session menu without starting the clock", as
     screen.getByRole("dialog", { name: "About workout timing" }),
   ).toHaveTextContent("Rest between sets counts unless paused");
   expect(api.updateWorkout).not.toHaveBeenCalled();
-});
-
-it("keeps Training reorder controls secondary to editing and completion", async () => {
-  const set: api.WorkoutSet = {
-    id: "s",
-    display_order: 1,
-    weight: "80",
-    reps: 5,
-    distance: null,
-    duration_seconds: null,
-    comment: "",
-    is_completed: false,
-  };
-  vi.mocked(api.getWorkout).mockResolvedValue({
-    ...workout,
-    exercises: [{ ...item, sets: [set] }],
-  });
-  mount({
-    view: "training",
-    session: "w",
-    exercise: "i",
-    date: workout.performed_on,
-  });
-  await userEvent.click(
-    await screen.findByRole("button", {
-      name: "Open Barbell bench press",
-      exact: true,
-    }),
-  );
-  const edit = await screen.findByRole("button", { name: "Edit set 1" });
-  expect(edit).toHaveTextContent("80");
-  expect(
-    screen.queryByRole("button", { name: "Move set 1 up" }),
-  ).not.toBeInTheDocument();
-  await userEvent.click(screen.getByRole("button", { name: "Manage sets" }));
-  expect(screen.getByRole("button", { name: "Move set 1 up" })).toBeVisible();
-  expect(api.saveWorkoutSet).not.toHaveBeenCalled();
 });
 
 it("keeps the Home overview to exercise logs and opens timing through its menu", async () => {

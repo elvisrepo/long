@@ -10,6 +10,7 @@ import {
   copyWorkoutSets,
   getExerciseHistoryPage,
   deleteExercise,
+  reorderWorkoutSets,
 } from "./workout-api";
 
 afterEach(() => {
@@ -161,5 +162,22 @@ it("copies only selected IDs into an existing exercise without completion fields
   expect(JSON.parse(fetcher.mock.calls[0][1].body)).toEqual({
     source_workout_id: "source",
     set_ids: ["s1"],
+  });
+});
+it("saves a complete set order with the order it was based on", async () => {
+  setAccessToken("workout-token");
+  const fetcher = vi
+    .fn()
+    .mockResolvedValue(new Response(JSON.stringify({ id: "workout" })));
+  vi.stubGlobal("fetch", fetcher);
+  await reorderWorkoutSets("occurrence/id", ["s2", "s1"], ["s1", "s2"]);
+  expect(fetcher.mock.calls[0][0]).toBe(
+    "/api/v1/workouts/session-exercises/occurrence%2Fid/sets/reorder/",
+  );
+  const init = fetcher.mock.calls[0][1];
+  expect(init.method).toBe("POST");
+  expect(JSON.parse(init.body)).toEqual({
+    set_ids: ["s2", "s1"],
+    expected_order: ["s1", "s2"],
   });
 });

@@ -12,6 +12,17 @@ const sessionId = "33333333-3333-4333-8333-333333333333";
 const itemId = "44444444-4444-4444-8444-444444444444";
 const date = "2026-10-02";
 
+/** Saves 5-rep sets one at a time; waiting for each row stops the form's
+ * post-save reset from overwriting the next weight. */
+async function recordSets(page: Page, weights: string[]) {
+  for (const [index, weight] of weights.entries()) {
+    await page.getByLabel("Weight (kg)", { exact: true }).fill(weight);
+    await page.getByLabel("Reps", { exact: true }).fill("5");
+    await page.getByRole("button", { name: "Save completed set" }).click();
+    await expect(page.locator("[data-set-id]")).toHaveCount(index + 1);
+  }
+}
+
 async function fixture(page: Page, preferences: WorkoutPreferences = {}) {
   const category = {
     id: categoryId,
@@ -202,6 +213,20 @@ async function fixture(page: Page, preferences: WorkoutPreferences = {}) {
       json = copied;
     } else if (path.endsWith(`/${sessionId}/`)) {
       if (method === "PATCH") Object.assign(sessions[0], body);
+      json = sessions[0];
+    } else if (path.endsWith(`/${itemId}/sets/reorder/`)) {
+      const current = occurrence.sets.map((s) => s.id);
+      if (JSON.stringify(body?.expected_order) !== JSON.stringify(current)) {
+        await route.fulfill({
+          status: 409,
+          json: { detail: "Set order changed. Refresh before reordering." },
+        });
+        return;
+      }
+      occurrence.sets = (body?.set_ids as string[]).map((id, index) => ({
+        ...occurrence.sets.find((s) => s.id === id)!,
+        display_order: (index + 1) * 10,
+      }));
       json = sessions[0];
     } else if (path.endsWith(`/${itemId}/sets/`)) {
       const set = {
@@ -873,6 +898,134 @@ test("mobile exercise editor leads with stepped inputs and Save/Clear", async ({
 });
 
 for (const width of [390, 1440]) {
+  test(`reorders sets by handle, press-and-hold and keyboard at ${width}px`, async ({
+    page,
+  }, testInfo) => {
+    await page.setViewportSize({ width, height: 900 });
+    await fixture(page);
+    await page.goto("/workouts?date=" + date);
+    await page.getByRole("button", { name: "Start new workout" }).click();
+    await page.getByRole("button", { name: "Add Barbell bench press" }).click();
+    await recordSets(page, ["60", "70", "80"]);
+    const values = page.locator(".workout-set-values");
+    const rows = page.locator("[data-set-id]");
+    await expect(values).toHaveText([/^60\s*kg/, /^70\s*kg/, /^80\s*kg/]);
+
+    const handle = page.getByRole("button", { name: "Reorder set 1" });
+    const from = (await handle.boundingBox())!;
+    const last = (await rows.nth(2).boundingBox())!;
+    await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(from.x + from.width / 2, last.y + last.height * 0.9, {
+      steps: 8,
+    });
+    await page.mouse.up();
+    await expect(values).toHaveText([/^70\s*kg/, /^80\s*kg/, /^60\s*kg/]);
+
+    const held = page.getByRole("button", { name: "Edit set 3" });
+    const box = (await held.boundingBox())!;
+    const first = (await rows.first().boundingBox())!;
+    await page.mouse.move(box.x + 20, box.y + box.height / 2);
+    await page.mouse.down();
+    await expect(page.locator(".workout-set-row.is-dragging")).toHaveCount(1);
+    await page.mouse.move(box.x + 20, first.y + 2, { steps: 8 });
+    await page.mouse.up();
+    await expect(values).toHaveText([/^60\s*kg/, /^70\s*kg/, /^80\s*kg/]);
+    await expect(
+      page.getByRole("button", { name: "Update set", exact: true }),
+    ).toHaveCount(0);
+
+    await page
+      .getByRole("button", { name: "Reorder set 1" })
+      .press("ArrowDown");
+    await expect(values).toHaveText([/^70\s*kg/, /^60\s*kg/, /^80\s*kg/]);
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= window.innerWidth,
+      ),
+    ).toBe(true);
+    await page.screenshot({
+      path: testInfo.outputPath(`set-reorder-${width}.png`),
+      fullPage: true,
+    });
+  });
+
+  // Touch input is checked at phone width only.
+  if (width === 390)
+    test(`touch hold drags a set while a quick swipe still scrolls at ${width}px`, async ({
+      browser,
+    }) => {
+      const context = await browser.newContext({
+        viewport: { width, height: 640 },
+        hasTouch: true,
+        isMobile: true,
+      });
+      const page = await context.newPage();
+      try {
+        await fixture(page);
+        await page.goto("/workouts?date=" + date);
+        await page.getByRole("button", { name: "Start new workout" }).click();
+        await page
+          .getByRole("button", { name: "Add Barbell bench press" })
+          .click();
+        await recordSets(page, ["60", "70", "80", "90"]);
+        const values = page.locator(".workout-set-values");
+        await expect(values).toHaveCount(4);
+        const cdp = await context.newCDPSession(page);
+        const touch = (type: string, x: number, y: number) =>
+          cdp.send("Input.dispatchTouchEvent", {
+            type,
+            touchPoints: type === "touchEnd" ? [] : [{ x, y }],
+          });
+
+        await page.evaluate(() => window.scrollTo(0, 0));
+        const swipeAt = (await values.nth(1).boundingBox())!;
+        await touch("touchStart", swipeAt.x + 20, swipeAt.y + 10);
+        for (let step = 1; step <= 6; step++)
+          await touch("touchMove", swipeAt.x + 20, swipeAt.y + 10 - step * 30);
+        await touch("touchEnd", 0, 0);
+        await expect
+          .poll(() => page.evaluate(() => window.scrollY))
+          .toBeGreaterThan(0);
+        await expect(values).toHaveText([/^60/, /^70/, /^80/, /^90/]);
+
+        const rows = page.locator("[data-set-id]");
+        // A touch that starts mid-fling is uncancelable in Chrome, so let the
+        // flick come to rest first, as a user waiting to grab a row would.
+        await expect
+          .poll(async () => {
+            const before = await page.evaluate(() => window.scrollY);
+            await page.waitForTimeout(150);
+            return before === (await page.evaluate(() => window.scrollY));
+          })
+          .toBe(true);
+        // From the bottom of the page a downward finger movement would scroll
+        // up, so an unchanged scroll position proves the drag owns the gesture.
+        await page.evaluate(() =>
+          window.scrollTo(0, document.documentElement.scrollHeight),
+        );
+        const scrollBefore = await page.evaluate(() => window.scrollY);
+        expect(scrollBefore).toBeGreaterThan(0);
+        const source = (await values.first().boundingBox())!;
+        const target = (await rows.last().boundingBox())!;
+        const startY = source.y + source.height / 2;
+        const endY = target.y + target.height * 0.9;
+        await touch("touchStart", source.x + 20, startY);
+        await page.waitForTimeout(650);
+        for (let step = 1; step <= 8; step++)
+          await touch(
+            "touchMove",
+            source.x + 20,
+            startY + ((endY - startY) * step) / 8,
+          );
+        expect(await page.evaluate(() => window.scrollY)).toBe(scrollBefore);
+        await touch("touchEnd", 0, 0);
+        await expect(values).toHaveText([/^70/, /^80/, /^90/, /^60/]);
+      } finally {
+        await context.close();
+      }
+    });
+
   test(`selects, drags and deletes workout exercises at ${width}px`, async ({
     page,
   }) => {
